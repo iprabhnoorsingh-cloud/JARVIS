@@ -8717,18 +8717,53 @@ def connect_colab_gpu(
 
 
 def disconnect_colab_gpu() -> dict[str, Any]:
-    """Switch JARVIS back to the local Mac Ollama brain immediately."""
+    """Switch JARVIS back to the local Ollama brain ('normal') and persist boot_brain while preserving saved API keys."""
     cfg = load_config()
-    boot = str(cfg.get("boot_brain") or "normal")
+    brains = cfg.get("brains") if isinstance(cfg.get("brains"), dict) else {}
+    local_brain = "normal" if "normal" in brains else next(
+        (k for k in brains.keys() if k not in API_PROVIDER_PRESETS and k != "colab_gpu"),
+        "normal",
+    )
+    cfg["boot_brain"] = local_brain
+    save_config(cfg)
     with STATE.lock:
-        STATE.current_brain = boot
+        STATE.current_brain = local_brain
         STATE["last_brain_fallback"] = None
     _, active_entry = STATE.get_active_brain()
+    resolved_local = resolve_preferred_ollama_model(active_entry) if active_entry else str(active_entry.get("model") or "dolphin3:8b")
     return {
         "ok": True,
-        "active_brain": boot,
-        "active_model": str(active_entry.get("model") or ""),
-        "message": f"Switched back to local Mac model ({active_entry.get('model')}).",
+        "active_brain": local_brain,
+        "active_model": resolved_local,
+        "message": f"Switched back to local model ({resolved_local}).",
+    }
+
+
+def switch_active_brain(brain_id: str) -> dict[str, Any]:
+    """1-click switch between local Ollama ('normal') and any already-configured Cloud API / Colab brain."""
+    target = str(brain_id or "").strip().lower()
+    if target in ("local", "ollama"):
+        return disconnect_colab_gpu()
+    cfg = load_config()
+    brains = cfg.get("brains") if isinstance(cfg.get("brains"), dict) else {}
+    entry = brains.get(target)
+    if not isinstance(entry, dict):
+        return {"ok": False, "error": f"Brain '{target}' is not configured yet."}
+    if target in API_PROVIDER_PRESETS:
+        key = str(entry.get("api_key") or "").strip()
+        if not key or key.startswith("PUT-YOUR-"):
+            return {"ok": False, "error": f"No saved API key found for '{target}'. Paste your key first."}
+    cfg["boot_brain"] = target
+    save_config(cfg)
+    with STATE.lock:
+        STATE.current_brain = target
+        STATE["last_brain_fallback"] = None
+    model_name = str(entry.get("model") or "")
+    return {
+        "ok": True,
+        "active_brain": target,
+        "active_model": model_name,
+        "message": f"Switched to {target.upper()} ({model_name}).",
     }
 
 
@@ -9048,8 +9083,15 @@ def configure_api_brain(
             "error": f"Unsupported provider '{provider_id}'. Choose one of: {', '.join(API_PROVIDER_PRESETS.keys())}.",
         }
 
+    cfg = load_config()
+    brains = dict(cfg.get("brains") or {})
     preset = API_PROVIDER_PRESETS[pid]
     key = str(api_key or "").strip()
+    if not key:
+        existing_entry = brains.get(pid) if isinstance(brains.get(pid), dict) else {}
+        saved_key = str(existing_entry.get("api_key") or "").strip()
+        if saved_key and not saved_key.startswith("PUT-YOUR-"):
+            key = saved_key
     if not key or key.startswith("PUT-YOUR-"):
         return {"ok": False, "error": f"Please provide a valid API key for {preset['label']}."}
 
@@ -9066,8 +9108,6 @@ def configure_api_brain(
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             return {"ok": False, "error": "Please provide a valid https:// base URL for this OpenAI-compatible provider."}
 
-    cfg = load_config()
-    brains = dict(cfg.get("brains") or {})
     normal_entry = brains.get("normal") if isinstance(brains.get("normal"), dict) else {}
     system_suffix = str(
         normal_entry.get("system_suffix")
@@ -10064,6 +10104,7 @@ class JarvisHandler(BaseHTTPRequestHandler):
             "/colab/disconnect",
             "/brain/api",
             "/brain/gemini",
+            "/brain/switch",
             "/mail/imap/configure",
             "/mail/imap/disconnect",
             "/memory/chat-history/clear",
@@ -10116,6 +10157,19 @@ class JarvisHandler(BaseHTTPRequestHandler):
                 verify=bool(abody.get("verify", True)),
             )
             self.send_json(HTTPStatus.OK if res_api.get("ok") else HTTPStatus.BAD_REQUEST, res_api)
+            return
+
+        if parsed.path == "/brain/switch":
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+                sbody = json.loads(self.rfile.read(clen).decode("utf-8")) if clen > 0 else {}
+                if not isinstance(sbody, dict):
+                    raise ValueError("JSON body must be an object.")
+            except Exception as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Malformed JSON: {exc}"})
+                return
+            res_sw = switch_active_brain(str(sbody.get("brain") or "normal"))
+            self.send_json(HTTPStatus.OK if res_sw.get("ok") else HTTPStatus.BAD_REQUEST, res_sw)
             return
 
         if parsed.path == "/brain/gemini":

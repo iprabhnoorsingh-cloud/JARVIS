@@ -1284,6 +1284,7 @@
     </div>
     <div class="memory-drawer-body">
       <div class="gpu-status-banner" id="gpu-status-banner">Checking active model…</div>
+      <div id="saved-brains-bar" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
 
       <form id="api-connect-form" style="display:flex;flex-direction:column;gap:8px;">
         <div class="mem-section-head"><span>Cloud API Key (Gemini · Claude · ChatGPT · Groq · More)</span></div>
@@ -3626,6 +3627,39 @@
                 `Pick a Cloud API key above or paste a Colab <code>jarvis-gpu://...</code> code below.`;
             }
           }
+          const savedBar = document.getElementById('saved-brains-bar');
+          if (savedBar) {
+            savedBar.innerHTML = '';
+            const makePill = (label, brainId, isActive) => {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = isActive ? 'mem-btn' : 'mem-btn-danger';
+              btn.style.cssText = isActive
+                ? 'padding:4px 9px;font-size:10.5px;border-color:#34d399;color:#a7f3d0;background:rgba(16,185,129,0.22);'
+                : 'padding:4px 9px;font-size:10.5px;border-color:rgba(148,163,184,0.35);color:#cbd5e1;background:rgba(15,23,42,0.75);';
+              btn.textContent = isActive ? `● ${label}` : label;
+              btn.addEventListener('click', async () => {
+                if (apiActionStatus) apiActionStatus.textContent = `Switching to ${label}…`;
+                try {
+                  const r = await fetch('/brain/switch', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ brain: brainId }),
+                  });
+                  const d = await r.json();
+                  if (apiActionStatus) apiActionStatus.textContent = d.message || d.error || '';
+                  refreshGpuStatus(false);
+                } catch (e) {
+                  if (apiActionStatus) apiActionStatus.textContent = `Error: ${e.message}`;
+                }
+              });
+              savedBar.appendChild(btn);
+            };
+            makePill(`Local (${data.local_model || 'ollama'})`, 'normal', data.active_brain === 'normal');
+            (Array.isArray(data.configured_api_brains) ? data.configured_api_brains : []).forEach((bid) => {
+              makePill(`API: ${String(bid).toUpperCase()}`, bid, data.active_brain === bid);
+            });
+          }
           if (data.mail_imap_status) {
             const im = data.mail_imap_status;
             const imStatusEl = document.getElementById('imap-action-status');
@@ -3739,7 +3773,6 @@
           const keyVal = (apiKeyInput.value || '').trim();
           const modelVal = ((apiCustomModel && apiCustomModel.value) || '').trim() || ((apiModelSelect && apiModelSelect.value) || '').trim();
           const baseVal = (apiBaseUrlInput && apiBaseUrlInput.value || '').trim();
-          if (!keyVal) return;
           if (apiActionStatus) apiActionStatus.textContent = `Verifying ${pid.toUpperCase()} API key…`;
           try {
             const res = await fetch('/brain/api', {

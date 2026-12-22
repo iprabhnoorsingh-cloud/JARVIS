@@ -6072,6 +6072,22 @@ class TestGeminiApiAndPersistentChatMemory(unittest.TestCase):
                     st_json = json.dumps(st)
                     for secret in ("sk-ant-test-123", "sk-openai-test-123", "gsk_test_123", "sk-custom-123"):
                         self.assertNotIn(secret, st_json)
+
+                    # Clicking "Use Local Model" (disconnect_colab_gpu) MUST switch back to normal even when boot_brain was a cloud API
+                    disc_res = server.disconnect_colab_gpu()
+                    self.assertTrue(disc_res["ok"])
+                    self.assertEqual(disc_res["active_brain"], "normal")
+                    self.assertEqual(server.STATE.current_brain, "normal")
+                    saved_after_disc = json.loads(cfg_p.read_text(encoding="utf-8"))
+                    self.assertEqual(saved_after_disc["boot_brain"], "normal")
+                    # Saved cloud API keys stay intact and can be re-activated in 1 click without re-pasting key
+                    sw_res = server.switch_active_brain("claude")
+                    self.assertTrue(sw_res["ok"])
+                    self.assertEqual(sw_res["active_brain"], "claude")
+                    self.assertEqual(server.STATE.current_brain, "claude")
+                    reuse_res = server.configure_api_brain("claude", "", model="claude-haiku-4-5")
+                    self.assertTrue(reuse_res["ok"])
+                    self.assertEqual(reuse_res["model"], "claude-haiku-4-5")
             finally:
                 with server.STATE.lock:
                     server.STATE.current_brain = prev_brain
