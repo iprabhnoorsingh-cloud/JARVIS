@@ -7,10 +7,10 @@ A privacy-first, macOS-native AI desktop assistant combining an interactive **3D
 ## Key Features
 
 - **Native macOS Desktop App (`/Applications/JARVIS.app`)**: Launches from Launchpad, Spotlight, or Dock with a Menu Bar controller, auto-starts Ollama and `server.py`, and opens a dedicated frameless desktop HUD preserving full Web Speech API voice + 60fps WebGL.
-- **Flexible Brain Architecture** (zero lock-in):
+- **Flexible Brain Architecture** (zero lock-in — switch live in the HUD with automatic local Ollama fallback):
+  - **1-Click Cloud API Key Connector**: Connect **Google Gemini (AI Studio)**, **Anthropic Claude**, **OpenAI (ChatGPT)**, **Groq (Free Ultra-Fast)**, **xAI Grok**, **DeepSeek**, **OpenRouter (`:free` models)**, or any custom OpenAI-compatible endpoint directly from the **`GPU / API`** panel (or `config.json`)
   - **100% Local LLM** via [Ollama](https://ollama.com/) (`qwen3.5:9b`, `dolphin3:8b`, `gemma4:12b`, etc.)
   - **Google Colab Cloud GPU Bridge** (`scripts/jarvis_colab_gpu.ipynb`) — run `gemma4:26b` (L4) or `gemma4:31b` (A100) over a Bearer-token-protected Cloudflare tunnel with **automatic local fallback** and a 20-minute idle auto-unassign guard
-  - **Cloud API Keys** — Anthropic (`provider: "anthropic"`) or any OpenAI-compatible endpoint (`provider: "openai"`: OpenAI, OpenRouter, Gemini OpenAI-compatible, Groq, Together, etc.)
 - **Apple Ecosystem & Messaging**:
   - Strictly read-only **Apple Mail** SQLite engine (`mail_store.py`) with AppleScript fallback for 24-hour priority email briefings and compound-name inbox search
   - Native **EventKit** (`eventkit_bridge.py`) + JXA fallback for Apple Calendar & Reminders
@@ -24,7 +24,7 @@ A privacy-first, macOS-native AI desktop assistant combining an interactive **3D
 - **Briefings, Commitments & Bi-Temporal Memory**:
   - Morning & pre-meeting briefings (`briefings.py`) with deterministic **Checked / Not Checked** source reporting
   - Bilateral **Waiting-On & Commitment Tracker** (`commitments.py`) tracking `owe_them` and `waiting_on_them`
-  - 3-Layer **Bi-Temporal Knowledge Graph** (`memory_graph.py`): editable `profile.md`, supersede-never-overwrite `memory_facts`, Markdown mirror, and HUD Memory Inspector
+  - 3-Layer **Bi-Temporal Knowledge Graph + Persistent Chat History** (`memory_graph.py`): editable `profile.md`, supersede-never-overwrite `memory_facts`, Markdown mirror, persistent SQLite `chat_history` across app restarts (with automatic personal-fact extraction from everyday conversations), and HUD Memory Inspector
 - **Local Citation-Grounded Study Workspace (`study_rag.py`)**:
   - Indexes `.pdf`, `.md` (Obsidian), and `.bib` (Zotero) into SQLite FTS5 for cited Q&A (`[file.pdf, p. N]`), Socratic active-recall quizzing, Anki CSV export, and verified syllabus deadline extraction
 - **Zero-Video-Token YouTube Shorts & Reels Studio (`creator_studio.py` + `remotion_studio/`)**:
@@ -146,29 +146,23 @@ Run a much larger open-weight model on a Google Colab **L4 (24 GB)**, **T4 (16 G
    - Cell 3 automatically calls `runtime.unassign()` after **20 idle minutes** to protect your monthly Compute Units.
    - Whenever Colab shuts down, JARVIS seamlessly falls back to your local Ollama brain (`normal`).
 
-### Option 3: Cloud API Keys (Anthropic, OpenAI, OpenRouter, Gemini)
-Edit `config.json` and set `"boot_brain"` to the brain name you want to use:
+### Option 3: Cloud API Keys (Gemini, Claude, ChatGPT, Groq, Grok, DeepSeek, OpenRouter, Custom)
+**Easiest way (zero JSON editing):** Click **`GPU: LOCAL`** in the top-right bar of `JARVIS.app`, pick your provider from the **Cloud API Key** dropdown, select or enter a model, paste your API key, and click **Connect API**. JARVIS verifies the key live, saves it exclusively into your local gitignored `config.json` (HTTP 403 blocked), enables persistent local SQLite chat memory across restarts, and automatically falls back to your local Ollama brain (`normal`) if you ever go offline or hit a rate limit.
 
-- **Anthropic Claude (`provider: "anthropic"`):**
-  ```json
-  "claude": {
-    "provider": "anthropic",
-    "model": "claude-sonnet-4-5",
-    "api_key": "sk-ant-YOUR-KEY-HERE",
-    "max_tokens": 2500
-  }
-  ```
-- **OpenAI / OpenRouter / Gemini OpenAI-Compatible (`provider: "openai"`):**
-  ```json
-  "cloud": {
-    "provider": "openai",
-    "base_url": "https://api.openai.com/v1",
-    "model": "gpt-4o-mini",
-    "api_key": "sk-YOUR-KEY-HERE",
-    "extra_body": { "max_tokens": 400 }
-  }
-  ```
-  *(For Gemini via OpenAI-compatible endpoint, set `"base_url": "https://generativelanguage.googleapis.com/v1beta/openai"` and use your Google AI Studio key.)*
+Supported built-in providers:
+
+| Provider | Where to Get a Key | Default Model | Notes |
+|---|---|---|---|
+| **Google Gemini (AI Studio)** | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | `gemini-4-hydrogen` | Free tier (no card) + \$10/mo credits with Google AI Pro; native Interactions `v1` API (`store: false`), 1M context |
+| **Anthropic Claude** | [console.anthropic.com](https://console.anthropic.com/) | `claude-sonnet-4-5` | Native Anthropic SDK (`claude-sonnet-4-5`, `claude-opus-4-6`, `claude-haiku-4-5`) |
+| **OpenAI (ChatGPT)** | [platform.openai.com/api-keys](https://platform.openai.com/api-keys) | `gpt-4.1-mini` | Supports `gpt-4.1`, `gpt-4.1-mini`, `gpt-4o`, `o4-mini` |
+| **Groq** | [console.groq.com/keys](https://console.groq.com/keys) | `openai/gpt-oss-120b` | 100% free tier (no card), ultra-fast <0.5s voice latency |
+| **xAI Grok** | [console.x.ai](https://console.x.ai/) | `grok-3-mini` | Supports `grok-3-mini`, `grok-3` |
+| **DeepSeek** | [platform.deepseek.com](https://platform.deepseek.com/) | `deepseek-chat` | Supports `deepseek-chat`, `deepseek-reasoner` |
+| **OpenRouter** | [openrouter.ai/keys](https://openrouter.ai/keys) | `openrouter/auto` | Single key for 200+ models including `:free` open models |
+| **Custom** | Any OpenAI-compatible URL | Any model ID | Works with Together, Fireworks, Mistral, Perplexity, LM Studio, or vLLM |
+
+Or configure any provider manually in `config.json` using the templates in `config.example.json`.
 
 ---
 
@@ -243,7 +237,7 @@ Then re-run `.venv/bin/python sync_contacts.py`.
 
 ## Verification & Testing
 
-Run the full automated test suite (84 unit tests, all network/OS calls mocked):
+Run the full automated test suite (87 unit tests, all network/OS calls mocked):
 ```bash
 .venv/bin/python test_jarvis.py
 ```

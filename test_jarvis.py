@@ -5892,5 +5892,168 @@ class TestCreatorStudio(unittest.TestCase):
         mock_rem.assert_called_once()
 
 
+class TestGeminiApiAndPersistentChatMemory(unittest.TestCase):
+    def test_persistent_chat_history_and_auto_memory_extraction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            db = root / "mem_persist.db"
+            mg1 = memory_mod.MemoryGraph(db, profile_path=root / "profile.md", mirror_path=root / "facts.md")
+            mg1.append_chat_turn("My exam is on December 28", "Noted, sir. Best of luck with your exam.")
+            mg1.append_chat_turn("I prefer dark roast filter coffee", "A fine choice, sir.")
+
+            # Simulate fresh app restart reading the same SQLite database
+            mg2 = memory_mod.MemoryGraph(db, profile_path=root / "profile.md", mirror_path=root / "facts.md")
+            loaded = mg2.load_recent_chat_history(limit=10)
+            self.assertEqual(len(loaded), 4)
+            self.assertEqual(loaded[0], {"role": "user", "content": "My exam is on December 28"})
+            self.assertEqual(loaded[-1]["role"], "assistant")
+
+            # Auto-remember captures declarative personal facts and ignores questions/commands
+            saved1 = mg2.auto_remember_from_user_message("My exam is on December 28")
+            self.assertIsNotNone(saved1)
+            self.assertEqual((saved1.get("fact") or saved1)["scope_tag"], "college")
+            self.assertIsNone(mg2.auto_remember_from_user_message("What is the weather in Bangalore?"))
+            self.assertIsNone(mg2.auto_remember_from_user_message("send a message to Alex saying hello"))
+            self.assertGreaterEqual(len(mg2.list_facts()), 1)
+
+            # Clear chat history leaves long-term memory_facts intact
+            mg2.clear_chat_history()
+            self.assertEqual(mg2.load_recent_chat_history(limit=10), [])
+            self.assertGreaterEqual(len(mg2.list_facts()), 1)
+
+    def test_native_gemini_interactions_v1_provider_and_local_fallback(self) -> None:
+        class _FakeResp:
+            def __init__(self, payload: dict) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        captured_reqs: list[tuple[str, dict, dict]] = []
+
+        def fake_urlopen(req, timeout=60):
+            url = req.full_url
+            hdrs = {k.lower(): v for k, v in req.header_items()}
+            body = json.loads(req.data.decode("utf-8"))
+            captured_reqs.append((url, hdrs, body))
+            return _FakeResp(
+                {
+                    "id": "int_123",
+                    "status": "completed",
+                    "steps": [
+                        {"type": "thought", "content": [{"type": "thought", "text": "thinking..."}]},
+                        {"type": "model_output", "content": [{"type": "text", "text": "Online via Gemini 4 Hydrogen, sir."}]},
+                    ],
+                }
+            )
+
+        entry = {
+            "provider": "gemini",
+            "model": "gemini-4-hydrogen",
+            "api_key": "AIzaFakeTestKey123",
+            "api_version": "v1",
+            "max_output_tokens": 800,
+        }
+        with mock.patch.object(server.urllib.request, "urlopen", side_effect=fake_urlopen):
+            ans = server.call_brain(
+                entry,
+                "You are JARVIS.",
+                [
+                    {"role": "user", "content": "Hi"},
+                    {"role": "assistant", "content": "Good morning, sir."},
+                    {"role": "user", "content": "Status?"},
+                ],
+            )
+        self.assertEqual(ans, "Online via Gemini 4 Hydrogen, sir.")
+        url, hdrs, body = captured_reqs[0]
+        self.assertEqual(url, "https://generativelanguage.googleapis.com/v1/interactions")
+        self.assertEqual(hdrs.get("x-goog-api-key"), "AIzaFakeTestKey123")
+        self.assertEqual(body["model"], "gemini-4-hydrogen")
+        self.assertIs(body["store"], False)
+        self.assertNotIn("temperature", body.get("generation_config", {}))
+        self.assertEqual([s["type"] for s in body["input"]], ["user_input", "model_output", "user_input"])
+
+        # Viewer UI exposes universal multi-provider API key picker while keeping single speechSynthesis.speak( gate
+        html = (Path(__file__).resolve().parent / "viewer" / "index.html").read_text(encoding="utf-8")
+        for token in (
+            'id="api-connect-form"',
+            'id="api-provider-select"',
+            "/brain/api",
+            'value="gemini"',
+            'value="claude"',
+            'value="openai"',
+            'value="groq"',
+            'value="grok"',
+            'value="deepseek"',
+            'value="openrouter"',
+            'value="custom"',
+        ):
+            self.assertIn(token, html)
+        self.assertEqual(len(re.findall(r"speechSynthesis\.speak\s*\(", html)), 1)
+
+    def test_universal_multi_provider_api_configurator(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg_p = Path(td) / "config.json"
+            cfg_p.write_text(
+                json.dumps(
+                    {
+                        "boot_brain": "normal",
+                        "brains": {
+                            "normal": {
+                                "provider": "openai",
+                                "base_url": "http://localhost:11434/v1",
+                                "model": "dolphin3:8b",
+                                "api_key": "ollama",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            prev_brain = server.STATE.current_brain
+            try:
+                with mock.patch.object(server, "CONFIG_PATH", cfg_p), \
+                     mock.patch.object(server, "call_brain", return_value="Online, sir."):
+                    # Claude (Anthropic)
+                    res_cl = server.configure_api_brain("claude", "sk-ant-test-123", model="claude-sonnet-4-5")
+                    self.assertTrue(res_cl["ok"])
+                    self.assertEqual(res_cl["active_brain"], "claude")
+                    saved = json.loads(cfg_p.read_text(encoding="utf-8"))
+                    self.assertEqual(saved["brains"]["claude"]["provider"], "anthropic")
+                    self.assertEqual(saved["brains"]["claude"]["fallback_brain"], "normal")
+
+                    # ChatGPT / OpenAI alias
+                    res_oa = server.configure_api_brain("chatgpt", "sk-openai-test-123", model="gpt-4.1-mini")
+                    self.assertTrue(res_oa["ok"])
+                    self.assertEqual(res_oa["active_brain"], "openai")
+                    saved = json.loads(cfg_p.read_text(encoding="utf-8"))
+                    self.assertEqual(saved["brains"]["openai"]["base_url"], "https://api.openai.com/v1")
+
+                    # Groq & DeepSeek & Grok & OpenRouter & Custom
+                    res_gq = server.configure_api_brain("groq", "gsk_test_123")
+                    self.assertTrue(res_gq["ok"])
+                    res_cu = server.configure_api_brain(
+                        "custom", "sk-custom-123", model="my-model", base_url="https://api.together.xyz/v1"
+                    )
+                    self.assertTrue(res_cu["ok"])
+                    self.assertEqual(res_cu["active_brain"], "custom")
+
+                    # Status never leaks API keys
+                    st = server.get_colab_gpu_status(check_live=False)
+                    self.assertTrue(st["is_cloud_api"])
+                    st_json = json.dumps(st)
+                    for secret in ("sk-ant-test-123", "sk-openai-test-123", "gsk_test_123", "sk-custom-123"):
+                        self.assertNotIn(secret, st_json)
+            finally:
+                with server.STATE.lock:
+                    server.STATE.current_brain = prev_brain
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

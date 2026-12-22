@@ -1277,13 +1277,37 @@
     </div>
   </aside>
 
-  <aside class="memory-drawer" id="gpu-drawer" aria-hidden="true" aria-label="Cloud GPU Brain">
+  <aside class="memory-drawer" id="gpu-drawer" aria-hidden="true" aria-label="AI Brain & Cloud GPU">
     <div class="memory-drawer-header">
-      <span class="memory-drawer-title">CLOUD GPU BRAIN · COLAB OLLAMA</span>
-      <button class="icon-close" id="btn-close-gpu" type="button" aria-label="Close Cloud GPU panel">&times;</button>
+      <span class="memory-drawer-title">AI BRAIN · CLOUD API &amp; COLAB GPU</span>
+      <button class="icon-close" id="btn-close-gpu" type="button" aria-label="Close AI Brain panel">&times;</button>
     </div>
     <div class="memory-drawer-body">
       <div class="gpu-status-banner" id="gpu-status-banner">Checking active model…</div>
+
+      <form id="api-connect-form" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="mem-section-head"><span>Cloud API Key (Gemini · Claude · ChatGPT · Groq · More)</span></div>
+        <select class="mem-select" id="api-provider-select">
+          <option value="gemini" selected>Google Gemini (AI Studio)</option>
+          <option value="claude">Anthropic Claude</option>
+          <option value="openai">OpenAI (ChatGPT)</option>
+          <option value="groq">Groq (Free Ultra-Fast)</option>
+          <option value="grok">xAI Grok</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="openrouter">OpenRouter (Multi-Model / :free)</option>
+          <option value="custom">Custom OpenAI-Compatible Endpoint</option>
+        </select>
+        <div class="mem-row-2">
+          <select class="mem-select" id="api-model-select"></select>
+          <input class="mem-input" id="api-custom-model" type="text" placeholder="Or custom model ID" />
+        </div>
+        <input class="mem-input" id="api-base-url-input" type="text" placeholder="https://api.example.com/v1" style="display:none;" />
+        <div style="display:flex;gap:8px;">
+          <input class="mem-input" id="api-key-input" type="password" placeholder="Paste API key (stored locally only)" autocomplete="off" style="flex:1;" />
+          <button class="mem-btn" id="btn-api-connect" type="submit">Connect API</button>
+        </div>
+        <div class="mem-status-note" id="api-action-status"></div>
+      </form>
 
       <form id="gpu-connect-form" style="display:flex;flex-direction:column;gap:8px;">
         <div class="mem-section-head"><span>1-Click Connect from Google Colab</span></div>
@@ -3547,16 +3571,23 @@
           if (gpuNotebookPath && data.notebook_path) {
             gpuNotebookPath.textContent = data.notebook_path;
           }
-          const online = Boolean(data.is_cloud_gpu && data.colab_connected);
+          const isCloudApi = Boolean(data.is_cloud_api);
+          const online = Boolean((data.is_cloud_gpu && data.colab_connected) || isCloudApi);
           if (btnGpu) {
             btnGpu.classList.toggle('gpu-online', online);
-            btnGpu.textContent = online
-              ? `GPU: ${data.active_model || 'COLAB'}`
-              : 'GPU: LOCAL';
+            btnGpu.textContent = isCloudApi
+              ? `API: ${data.active_model || data.active_brain.toUpperCase()}`
+              : (online ? `GPU: ${data.active_model || 'COLAB'}` : 'GPU: LOCAL');
           }
           if (gpuStatusBanner) {
             gpuStatusBanner.classList.toggle('online', online);
-            if (online) {
+            if (isCloudApi) {
+              gpuStatusBanner.innerHTML =
+                `<strong>ONLINE · CLOUD API (${escapeHtml((data.active_brain || '').toUpperCase())})</strong><br>` +
+                `Model: ${escapeHtml(data.active_model || '')}<br>` +
+                `Memory: Local SQLite chat history + Memory Graph (persists across restarts)<br>` +
+                `Auto-Fallback: ${escapeHtml(data.local_model || 'local')}`;
+            } else if (data.is_cloud_gpu && data.colab_connected) {
               gpuStatusBanner.innerHTML =
                 `<strong>ONLINE · COLAB CLOUD GPU</strong><br>` +
                 `Model: ${escapeHtml(data.active_model || '')}<br>` +
@@ -3621,6 +3652,84 @@
             }
           } catch (err) {
             if (gpuActionStatus) gpuActionStatus.textContent = `Error: ${err.message}`;
+          }
+        });
+      }
+      const API_PROVIDER_MODELS = {
+        gemini: { models: ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.5-flash-lite', 'gemma-4-31b-it'], placeholder: 'Paste Gemini API key (AIza...)' },
+        claude: { models: ['claude-sonnet-4-5', 'claude-opus-4-6', 'claude-haiku-4-5'], placeholder: 'Paste Anthropic API key (sk-ant-...)' },
+        openai: { models: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o-mini', 'gpt-4o', 'o4-mini'], placeholder: 'Paste OpenAI API key (sk-...)' },
+        groq: { models: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile'], placeholder: 'Paste Groq API key (gsk_...)' },
+        grok: { models: ['grok-3-mini', 'grok-3'], placeholder: 'Paste xAI Grok API key (xai-...)' },
+        deepseek: { models: ['deepseek-chat', 'deepseek-reasoner'], placeholder: 'Paste DeepSeek API key (sk-...)' },
+        openrouter: { models: ['openrouter/auto', 'meta-llama/llama-3.3-70b-instruct:free', 'google/gemma-3-27b-it:free'], placeholder: 'Paste OpenRouter API key (sk-or-...)' },
+        custom: { models: [], placeholder: 'Paste API key...' },
+      };
+      const apiConnectForm = document.getElementById('api-connect-form');
+      const apiProviderSelect = document.getElementById('api-provider-select');
+      const apiModelSelect = document.getElementById('api-model-select');
+      const apiCustomModel = document.getElementById('api-custom-model');
+      const apiBaseUrlInput = document.getElementById('api-base-url-input');
+      const apiKeyInput = document.getElementById('api-key-input');
+      const apiActionStatus = document.getElementById('api-action-status');
+
+      function syncApiProviderUI() {
+        const pid = (apiProviderSelect && apiProviderSelect.value) || 'gemini';
+        const spec = API_PROVIDER_MODELS[pid] || API_PROVIDER_MODELS.gemini;
+        if (apiModelSelect) {
+          apiModelSelect.innerHTML = '';
+          if (spec.models.length === 0) {
+            const opt = document.createElement('option');
+            opt.value = '';
+            opt.textContent = 'Enter custom model ID ->';
+            apiModelSelect.appendChild(opt);
+          } else {
+            spec.models.forEach(m => {
+              const opt = document.createElement('option');
+              opt.value = m;
+              opt.textContent = m;
+              apiModelSelect.appendChild(opt);
+            });
+          }
+        }
+        if (apiKeyInput) apiKeyInput.placeholder = spec.placeholder;
+        if (apiBaseUrlInput) apiBaseUrlInput.style.display = pid === 'custom' ? 'block' : 'none';
+      }
+      if (apiProviderSelect) {
+        apiProviderSelect.addEventListener('change', syncApiProviderUI);
+        syncApiProviderUI();
+      }
+      if (apiConnectForm && apiKeyInput) {
+        apiConnectForm.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const pid = (apiProviderSelect && apiProviderSelect.value) || 'gemini';
+          const keyVal = (apiKeyInput.value || '').trim();
+          const modelVal = ((apiCustomModel && apiCustomModel.value) || '').trim() || ((apiModelSelect && apiModelSelect.value) || '').trim();
+          const baseVal = (apiBaseUrlInput && apiBaseUrlInput.value || '').trim();
+          if (!keyVal) return;
+          if (apiActionStatus) apiActionStatus.textContent = `Verifying ${pid.toUpperCase()} API key…`;
+          try {
+            const res = await fetch('/brain/api', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                provider_id: pid,
+                api_key: keyVal,
+                model: modelVal,
+                base_url: pid === 'custom' ? baseVal : '',
+                make_default: true,
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) {
+              if (apiActionStatus) apiActionStatus.textContent = data.error || 'API key verification failed.';
+            } else {
+              if (apiActionStatus) apiActionStatus.textContent = data.message || `Connected ${data.model}`;
+              apiKeyInput.value = '';
+              refreshGpuStatus(false);
+            }
+          } catch (err) {
+            if (apiActionStatus) apiActionStatus.textContent = `Error: ${err.message}`;
           }
         });
       }

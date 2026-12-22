@@ -258,6 +258,12 @@ class MemoryGraph:
                         ON memory_facts(superseded_at, scope_tag);
                     CREATE INDEX IF NOT EXISTS idx_memory_facts_ent_attr
                         ON memory_facts(entity, attribute);
+                    CREATE TABLE IF NOT EXISTS chat_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
                     """
                 )
                 conn.commit()
@@ -687,6 +693,119 @@ class MemoryGraph:
             "mirror_path": str(mirror_file),
             "summary": summary,
         }
+
+    # ------------------------------------------------------------------
+    # Persistent Cross-Restart Chat History & Automatic Fact Extraction
+    # ------------------------------------------------------------------
+    def append_chat_turn(
+        self,
+        user_text: str,
+        assistant_text: str,
+        *,
+        max_keep: int = 200,
+    ) -> None:
+        """Persist a (user, assistant) chat turn to SQLite so history survives app restarts."""
+        u = str(user_text or "").strip()
+        a = str(assistant_text or "").strip()
+        if not u and not a:
+            return
+        now = _utc_now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                if u:
+                    conn.execute(
+                        "INSERT INTO chat_history (role, content, created_at) VALUES (?, ?, ?)",
+                        ("user", u, now),
+                    )
+                if a:
+                    conn.execute(
+                        "INSERT INTO chat_history (role, content, created_at) VALUES (?, ?, ?)",
+                        ("assistant", a, now),
+                    )
+                conn.execute(
+                    """
+                    DELETE FROM chat_history
+                    WHERE id NOT IN (
+                        SELECT id FROM chat_history ORDER BY id DESC LIMIT ?
+                    )
+                    """,
+                    (max(20, int(max_keep)),),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def load_recent_chat_history(self, limit: int = 20) -> list[dict[str, str]]:
+        """Load the most recent persisted chat messages in chronological order."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT role, content FROM chat_history ORDER BY id DESC LIMIT ?",
+                    (max(2, int(limit)),),
+                ).fetchall()
+            finally:
+                conn.close()
+        out = [
+            {"role": str(r["role"]), "content": str(r["content"])}
+            for r in reversed(rows)
+            if r["role"] in ("user", "assistant") and str(r["content"] or "").strip()
+        ]
+        while out and out[0]["role"] != "user":
+            out.pop(0)
+        return out
+
+    def clear_chat_history(self) -> int:
+        """Clear persisted conversational turns (preserving long-term memory_facts)."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute("DELETE FROM chat_history")
+                conn.commit()
+                return int(cur.rowcount)
+            finally:
+                conn.close()
+
+    def auto_remember_from_user_message(self, user_text: str) -> dict[str, Any] | None:
+        """
+        Deterministically capture clear, declarative personal facts spoken in normal
+        conversation without saving questions, commands, or noisy chatter.
+        """
+        raw = re.sub(r"\s+", " ", str(user_text or "").strip())
+        if not raw or len(raw) < 12 or len(raw) > 220 or "?" in raw:
+            return None
+        low = raw.lower()
+        if re.match(
+            r"^(?:what|who|where|when|why|how|can|could|would|will|do|did|does|is|are|was|were|"
+            r"send|text|message|call|email|mail|remind|set|create|write|render|upload|publish|"
+            r"search|google|open|check|show|list|read|summarize|undo|confirm|cancel|run|play|stop|"
+            r"quiz|extract|brainstorm|switch|disconnect|please\s+(?:send|check|set|remind|write))\b",
+            low,
+        ):
+            return None
+        declarative_match = re.match(
+            r"^(?:by\s+the\s+way[,\s]+|fyi[,\s]+)?"
+            r"(?:my\s+[a-z][a-z0-9 _\-]{1,36}\s+(?:is|are)\s+.+|"
+            r"i\s+(?:live\s+in|study|studied|work\s+(?:at|on|as)|prefer|love|hate|dislike|"
+            r"am\s+(?:studying|taking|building|working\s+on|allergic\s+to|from)|"
+            r"'m\s+(?:studying|taking|building|working\s+on|allergic\s+to|from))\s+.+)$",
+            raw,
+            re.IGNORECASE,
+        )
+        if not declarative_match:
+            return None
+        cleaned = re.sub(r"^(?:by\s+the\s+way|fyi)[,\s]+", "", raw, flags=re.IGNORECASE).strip().rstrip(".")
+        parsed = extract_structured_fact_from_text(cleaned)
+        if not parsed.get("fact"):
+            return None
+        return self.upsert_fact(
+            entity=parsed["entity"],
+            attribute=parsed["attribute"],
+            fact=parsed["fact"],
+            scope_tag=parsed["scope_tag"],
+            source_uri="auto_chat",
+        )
 
 
 DEFAULT_MEMORY_GRAPH = MemoryGraph()

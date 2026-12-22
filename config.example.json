@@ -17,6 +17,72 @@
         "max_tokens": 180
       }
     },
+    "gemini": {
+      "provider": "gemini",
+      "model": "gemini-4-hydrogen",
+      "api_key": "PUT-YOUR-GEMINI-API-KEY-HERE",
+      "api_version": "v1",
+      "max_output_tokens": 1200,
+      "fallback_brain": "normal",
+      "timeout": 45
+    },
+    "claude": {
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-5",
+      "api_key": "PUT-YOUR-ANTHROPIC-KEY-HERE",
+      "max_tokens": 2500,
+      "fallback_brain": "normal"
+    },
+    "openai": {
+      "provider": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4.1-mini",
+      "api_key": "PUT-YOUR-OPENAI-KEY-HERE",
+      "fallback_brain": "normal",
+      "extra_body": {
+        "max_tokens": 800
+      }
+    },
+    "groq": {
+      "provider": "openai",
+      "base_url": "https://api.groq.com/openai/v1",
+      "model": "openai/gpt-oss-120b",
+      "api_key": "PUT-YOUR-GROQ-KEY-HERE",
+      "fallback_brain": "normal",
+      "extra_body": {
+        "max_tokens": 800
+      }
+    },
+    "grok": {
+      "provider": "openai",
+      "base_url": "https://api.x.ai/v1",
+      "model": "grok-3-mini",
+      "api_key": "PUT-YOUR-XAI-KEY-HERE",
+      "fallback_brain": "normal",
+      "extra_body": {
+        "max_tokens": 800
+      }
+    },
+    "deepseek": {
+      "provider": "openai",
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-chat",
+      "api_key": "PUT-YOUR-DEEPSEEK-KEY-HERE",
+      "fallback_brain": "normal",
+      "extra_body": {
+        "max_tokens": 800
+      }
+    },
+    "openrouter": {
+      "provider": "openai",
+      "base_url": "https://openrouter.ai/api/v1",
+      "model": "openrouter/auto",
+      "api_key": "PUT-YOUR-OPENROUTER-KEY-HERE",
+      "fallback_brain": "normal",
+      "extra_body": {
+        "max_tokens": 800
+      }
+    },
     "colab_gpu": {
       "provider": "openai",
       "base_url": "https://YOUR-COLAB-TUNNEL.trycloudflare.com/v1",
@@ -25,25 +91,9 @@
       "is_ollama": true,
       "fallback_brain": "normal",
       "timeout": 90,
-      "system_suffix": "SPOKEN BREVITY: your reply is read aloud by a voice. Default to two to four sentences in plain prose: no bullet points, no numbered lists, no headings, no markdown.",
       "extra_body": {
         "max_tokens": 1200,
         "reasoning_effort": "low"
-      }
-    },
-    "claude_api_example": {
-      "provider": "anthropic",
-      "model": "claude-sonnet-4-5",
-      "api_key": "PUT-YOUR-ANTHROPIC-KEY-HERE",
-      "max_tokens": 2500
-    },
-    "openai_compatible_example": {
-      "provider": "openai",
-      "base_url": "https://api.openai.com/v1",
-      "model": "gpt-4o-mini",
-      "api_key": "PUT-YOUR-API-KEY-HERE",
-      "extra_body": {
-        "max_tokens": 400
       }
     }
   }

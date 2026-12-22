@@ -147,7 +147,7 @@ PENDING_DISAMBIGUATION: dict[str, Any] | None = None
 HOST = "127.0.0.1"
 PORT = 4700
 TOP_K_NOTES = 6
-MAX_HISTORY_MESSAGES = 12  # 6 user/assistant exchanges
+MAX_HISTORY_MESSAGES = 20  # 10 user/assistant exchanges (persisted across restarts in jarvis_state.db)
 MIN_NOTE_SCORE = 4.2
 
 STOPWORDS = {
@@ -8086,7 +8086,11 @@ def get_colab_gpu_status(check_live: bool = False) -> dict[str, Any]:
         "ok": True,
         "active_brain": active_brain,
         "active_model": str(active_entry.get("model") or ""),
+        "active_provider": str(active_entry.get("provider") or ""),
+        "is_cloud_api": active_brain in API_PROVIDER_PRESETS,
         "is_cloud_gpu": active_brain == "colab_gpu",
+        "configured_api_brains": [k for k in API_PROVIDER_PRESETS if isinstance(brains.get(k), dict) and str((brains.get(k) or {}).get("api_key") or "").strip() and not str((brains.get(k) or {}).get("api_key") or "").startswith("PUT-YOUR-")],
+        "api_presets": API_PROVIDER_PRESETS,
         "colab_configured": colab_configured,
         "colab_connected": colab_connected,
         "colab_url": colab_url,
@@ -8116,6 +8120,255 @@ def detect_colab_gpu_voice_intent(text: str) -> str | None:
     ):
         return "status"
     return None
+
+
+def _extract_gemini_interaction_text(body: dict[str, Any]) -> str:
+    """Extract final text from a Gemini Interactions v1/v1beta response body."""
+    if not isinstance(body, dict):
+        return ""
+    direct = body.get("output_text")
+    if isinstance(direct, str) and direct.strip():
+        return strip_thinking_tags(direct)
+
+    steps = body.get("steps")
+    if isinstance(steps, list) and steps:
+        trailing_parts: list[str] = []
+        for step in reversed(steps):
+            if not isinstance(step, dict):
+                continue
+            if step.get("type") != "model_output":
+                if trailing_parts:
+                    break
+                continue
+            step_texts: list[str] = []
+            for item in (step.get("content") or []):
+                if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+                    step_texts.append(str(item["text"]))
+            if step_texts:
+                trailing_parts.append("".join(step_texts))
+        if trailing_parts:
+            trailing_parts.reverse()
+            return strip_thinking_tags("".join(trailing_parts))
+
+    # Fallback if an outputs array is returned
+    outputs = body.get("outputs")
+    if isinstance(outputs, list):
+        parts = [
+            str(o.get("text"))
+            for o in outputs
+            if isinstance(o, dict) and o.get("type") == "text" and o.get("text")
+        ]
+        if parts:
+            return strip_thinking_tags("".join(parts))
+    return ""
+
+
+API_PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
+    "gemini": {
+        "label": "Google Gemini (AI Studio)",
+        "provider": "gemini",
+        "base_url": "https://generativelanguage.googleapis.com",
+        "api_version": "v1",
+        "default_model": "gemini-4-hydrogen",
+        "models": ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.5-flash-lite", "gemma-4-31b-it"],
+        "key_placeholder": "AIza...",
+    },
+    "claude": {
+        "label": "Anthropic Claude",
+        "provider": "anthropic",
+        "base_url": "",
+        "default_model": "claude-sonnet-4-5",
+        "models": ["claude-sonnet-4-5", "claude-opus-4-6", "claude-haiku-4-5"],
+        "key_placeholder": "sk-ant-...",
+    },
+    "openai": {
+        "label": "OpenAI (ChatGPT)",
+        "provider": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4.1-mini",
+        "models": ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "gpt-4o", "o4-mini"],
+        "key_placeholder": "sk-...",
+    },
+    "groq": {
+        "label": "Groq (Free Ultra-Fast)",
+        "provider": "openai",
+        "base_url": "https://api.groq.com/openai/v1",
+        "default_model": "openai/gpt-oss-120b",
+        "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"],
+        "key_placeholder": "gsk_...",
+    },
+    "grok": {
+        "label": "xAI Grok",
+        "provider": "openai",
+        "base_url": "https://api.x.ai/v1",
+        "default_model": "grok-3-mini",
+        "models": ["grok-3-mini", "grok-3"],
+        "key_placeholder": "xai-...",
+    },
+    "deepseek": {
+        "label": "DeepSeek",
+        "provider": "openai",
+        "base_url": "https://api.deepseek.com/v1",
+        "default_model": "deepseek-chat",
+        "models": ["deepseek-chat", "deepseek-reasoner"],
+        "key_placeholder": "sk-...",
+    },
+    "openrouter": {
+        "label": "OpenRouter (Multi-Model / :free)",
+        "provider": "openai",
+        "base_url": "https://openrouter.ai/api/v1",
+        "default_model": "openrouter/auto",
+        "models": ["openrouter/auto", "meta-llama/llama-3.3-70b-instruct:free", "google/gemma-3-27b-it:free"],
+        "key_placeholder": "sk-or-...",
+    },
+    "custom": {
+        "label": "Custom OpenAI-Compatible API",
+        "provider": "openai",
+        "base_url": "",
+        "default_model": "",
+        "models": [],
+        "key_placeholder": "API key...",
+    },
+}
+
+
+def configure_api_brain(
+    provider_id: str,
+    api_key: str,
+    *,
+    model: str = "",
+    base_url: str = "",
+    make_default: bool = True,
+    verify: bool = True,
+) -> dict[str, Any]:
+    """
+    Universal cloud API brain configurator supporting Google Gemini, Anthropic Claude,
+    OpenAI (ChatGPT), Groq, xAI Grok, DeepSeek, OpenRouter, or any custom OpenAI-compatible
+    endpoint. Always wires automatic fallback to local Ollama ('normal') and saves strictly
+    into local gitignored config.json.
+    """
+    pid = str(provider_id or "").strip().lower()
+    if pid in ("anthropic", "claude_api"):
+        pid = "claude"
+    elif pid in ("chatgpt", "gpt"):
+        pid = "openai"
+    elif pid in ("xai",):
+        pid = "grok"
+    if pid not in API_PROVIDER_PRESETS:
+        return {
+            "ok": False,
+            "error": f"Unsupported provider '{provider_id}'. Choose one of: {', '.join(API_PROVIDER_PRESETS.keys())}.",
+        }
+
+    preset = API_PROVIDER_PRESETS[pid]
+    key = str(api_key or "").strip()
+    if not key or key.startswith("PUT-YOUR-"):
+        return {"ok": False, "error": f"Please provide a valid API key for {preset['label']}."}
+
+    chosen_model = str(model or preset["default_model"] or "").strip()
+    if not chosen_model:
+        return {"ok": False, "error": f"Please specify a model name for {preset['label']}."}
+    if pid == "gemini" and re.match(r"^gemini-(?:1\.5|2\.0|2\.5)-", chosen_model, re.IGNORECASE):
+        chosen_model = "gemini-4-hydrogen"
+
+    wire_provider = str(preset["provider"])
+    resolved_base_url = str(base_url or preset.get("base_url") or "").strip().rstrip("/")
+    if wire_provider == "openai":
+        parsed = urllib.parse.urlparse(resolved_base_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return {"ok": False, "error": "Please provide a valid https:// base URL for this OpenAI-compatible provider."}
+
+    cfg = load_config()
+    brains = dict(cfg.get("brains") or {})
+    normal_entry = brains.get("normal") if isinstance(brains.get("normal"), dict) else {}
+    system_suffix = str(
+        normal_entry.get("system_suffix")
+        or "SPOKEN BREVITY: your reply is read aloud by a voice. Default to two to four sentences in plain prose: no bullet points, no numbered lists, no headings, no markdown."
+    )
+
+    if wire_provider == "gemini":
+        brain_entry: dict[str, Any] = {
+            "provider": "gemini",
+            "model": chosen_model,
+            "api_key": key,
+            "api_version": str(preset.get("api_version") or "v1"),
+            "max_output_tokens": 1200,
+            "fallback_brain": "normal",
+            "timeout": 45,
+            "system_suffix": system_suffix,
+        }
+    elif wire_provider == "anthropic":
+        brain_entry = {
+            "provider": "anthropic",
+            "model": chosen_model,
+            "api_key": key,
+            "max_tokens": 2500,
+            "fallback_brain": "normal",
+            "system_suffix": system_suffix,
+        }
+    else:
+        brain_entry = {
+            "provider": "openai",
+            "base_url": resolved_base_url,
+            "model": chosen_model,
+            "api_key": key,
+            "fallback_brain": "normal",
+            "timeout": 60,
+            "system_suffix": system_suffix,
+            "extra_body": {"max_tokens": 800},
+        }
+
+    if verify:
+        try:
+            probe_reply = call_brain(
+                brain_entry,
+                "Reply in 3 words confirming you are online.",
+                [{"role": "user", "content": "Status check."}],
+                _allow_fallback=False,
+            )
+            if not probe_reply:
+                return {"ok": False, "error": f"{preset['label']} returned an empty test response."}
+        except BrainConfigError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "error": f"Could not verify {preset['label']} API key: {exc}"}
+
+    brains[pid] = brain_entry
+    cfg["brains"] = brains
+    if make_default:
+        cfg["boot_brain"] = pid
+    save_config(cfg)
+
+    with STATE.lock:
+        STATE.current_brain = pid
+        STATE["last_brain_fallback"] = None
+
+    return {
+        "ok": True,
+        "provider_id": pid,
+        "provider_label": preset["label"],
+        "active_brain": pid,
+        "model": chosen_model,
+        "fallback_brain": "normal",
+        "message": f"Connected {preset['label']} ({chosen_model}) with persistent local memory and automatic local Ollama fallback.",
+    }
+
+
+def configure_gemini_api(
+    api_key: str,
+    *,
+    model: str = "gemini-4-hydrogen",
+    make_default: bool = True,
+    verify: bool = True,
+) -> dict[str, Any]:
+    """Backwards-compatible helper delegating to configure_api_brain('gemini', ...)."""
+    return configure_api_brain(
+        "gemini",
+        api_key,
+        model=model,
+        make_default=make_default,
+        verify=verify,
+    )
 
 
 def call_brain(
@@ -8170,6 +8423,117 @@ def call_brain(
                     )
                     break
 
+    if provider == "gemini":
+        if not api_key or api_key == "PUT-YOUR-GEMINI-API-KEY-HERE" or api_key.startswith("PUT-YOUR-"):
+            raise BrainConfigError(
+                "Gemini API key is still set to a placeholder. "
+                "Add your Google AI Studio key to config.json or connect it via POST /brain/gemini."
+            )
+
+        api_ver = str(entry.get("api_version") or "v1").strip().lstrip("/")
+        base_root = str(entry.get("base_url") or "https://generativelanguage.googleapis.com").strip().rstrip("/")
+        url = f"{base_root}/{api_ver}/interactions"
+        req_timeout = float(entry.get("timeout", 60))
+        max_out = max(int(entry.get("max_output_tokens", entry.get("max_tokens", 1200))), 256)
+
+        # Build current Interactions v1 stateless multi-turn input steps
+        step_inputs: list[dict[str, Any]] = []
+        for msg in effective_messages:
+            role = str(msg.get("role") or "user").strip().lower()
+            txt = str(msg.get("content") or "").strip()
+            if not txt:
+                continue
+            step_type = "model_output" if role in ("assistant", "model") else "user_input"
+            step_inputs.append({"type": step_type, "content": [{"type": "text", "text": txt}]})
+        if not step_inputs:
+            step_inputs = [{"type": "user_input", "content": [{"type": "text", "text": "Hello"}]}]
+
+        # Note: Gemini 4 ignores temperature/top_p/top_k — only pass max_output_tokens & optional thinking_level
+        gen_cfg: dict[str, Any] = {"max_output_tokens": max_out}
+        if entry.get("thinking_level"):
+            gen_cfg["thinking_level"] = str(entry["thinking_level"])
+
+        payload_gm: dict[str, Any] = {
+            "model": model,
+            "system_instruction": full_system,
+            "input": step_inputs,
+            "store": False,
+            "generation_config": gen_cfg,
+        }
+        headers_gm = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        }
+
+        last_gm_err: BrainUpstreamError | None = None
+        for attempt in range(2):
+            cur_payload = dict(payload_gm)
+            if attempt > 0:
+                cur_gen = dict(gen_cfg)
+                cur_gen["max_output_tokens"] = max(max_out * 2, 2000)
+                cur_payload["generation_config"] = cur_gen
+                cur_payload["system_instruction"] = (
+                    f"{full_system}\n\n"
+                    "STRICT FORMAT RETRY: Output ONLY the direct final answer in plain text immediately."
+                )
+
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(cur_payload).encode("utf-8"),
+                headers=headers_gm,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:350]
+                if exc.code in (400, 401, 403) and ("API_KEY_INVALID" in detail or "API key" in detail or exc.code in (401, 403)):
+                    raise BrainConfigError(
+                        f"Gemini API rejected the API key (HTTP {exc.code}). Verify your Google AI Studio key in config.json."
+                    ) from exc
+                last_gm_err = BrainUpstreamError(f"Gemini API error (HTTP {exc.code}): {detail}")
+                break
+            except urllib.error.URLError as exc:
+                last_gm_err = BrainUpstreamError(f"Could not reach Gemini API: {exc.reason}")
+                break
+            except Exception as exc:
+                last_gm_err = BrainUpstreamError(f"Gemini API request failed: {exc}")
+                break
+
+            answer = _extract_gemini_interaction_text(body)
+            if answer:
+                return answer
+
+        # Automatic fallback to local Mac Ollama if offline or rate-limited (429)
+        fallback_name = str(entry.get("fallback_brain") or "").strip()
+        if _allow_fallback and fallback_name:
+            try:
+                cfg = load_config()
+                fb_raw = (cfg.get("brains") or {}).get(fallback_name)
+                if isinstance(fb_raw, dict) and fb_raw is not entry:
+                    fb_entry = dict(fb_raw)
+                    if fb_entry.get("preferred_models"):
+                        fb_entry["model"] = resolve_preferred_ollama_model(fb_entry)
+                    reason = str(last_gm_err) if last_gm_err else "empty response"
+                    with STATE.lock:
+                        STATE["last_brain_fallback"] = {
+                            "from_model": model,
+                            "to_brain": fallback_name,
+                            "to_model": str(fb_entry.get("model") or ""),
+                            "reason": reason[:200],
+                            "at": time.time(),
+                        }
+                    return call_brain(fb_entry, system_prompt, messages, _allow_fallback=False)
+            except BrainConfigError:
+                raise
+            except Exception:
+                pass
+
+        if last_gm_err is not None:
+            raise last_gm_err
+        raise BrainUpstreamError("Gemini API returned an empty answer.")
+
     if provider == "anthropic":
         if not api_key or api_key == "PUT-YOUR-ANTHROPIC-KEY-HERE" or api_key.startswith("PUT-YOUR-"):
             raise BrainConfigError(
@@ -8183,6 +8547,7 @@ def call_brain(
         first_budget = max(int(entry.get("max_tokens", 2500)), 2000)
         retry_budget = max(int(entry.get("retry_max_tokens", 6000)), first_budget * 2)
 
+        last_anth_err: BrainUpstreamError | None = None
         for budget in (first_budget, retry_budget):
             try:
                 response = client.messages.create(
@@ -8196,9 +8561,11 @@ def call_brain(
                     "Anthropic rejected the API key in config.json. Please double-check your key."
                 ) from exc
             except anthropic.APIError as exc:
-                raise BrainUpstreamError(f"Anthropic API error: {exc.message}") from exc
+                last_anth_err = BrainUpstreamError(f"Anthropic API error: {exc.message}")
+                break
             except Exception as exc:
-                raise BrainUpstreamError(f"Failed to contact Anthropic API: {exc}") from exc
+                last_anth_err = BrainUpstreamError(f"Failed to contact Anthropic API: {exc}")
+                break
 
             text_parts = [
                 block.text
@@ -8209,6 +8576,32 @@ def call_brain(
             if answer:
                 return answer
 
+        fallback_name = str(entry.get("fallback_brain") or "").strip()
+        if _allow_fallback and fallback_name:
+            try:
+                cfg = load_config()
+                fb_raw = (cfg.get("brains") or {}).get(fallback_name)
+                if isinstance(fb_raw, dict) and fb_raw is not entry:
+                    fb_entry = dict(fb_raw)
+                    if fb_entry.get("preferred_models"):
+                        fb_entry["model"] = resolve_preferred_ollama_model(fb_entry)
+                    reason = str(last_anth_err) if last_anth_err else "empty response"
+                    with STATE.lock:
+                        STATE["last_brain_fallback"] = {
+                            "from_model": model,
+                            "to_brain": fallback_name,
+                            "to_model": str(fb_entry.get("model") or ""),
+                            "reason": reason[:200],
+                            "at": time.time(),
+                        }
+                    return call_brain(fb_entry, system_prompt, messages, _allow_fallback=False)
+            except BrainConfigError:
+                raise
+            except Exception:
+                pass
+
+        if last_anth_err is not None:
+            raise last_anth_err
         raise BrainUpstreamError(
             "Model returned an empty answer after retrying with an increased max_tokens budget."
         )
@@ -8399,7 +8792,10 @@ class BrainState:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.history: list[dict[str, str]] = []
+        try:
+            self.history: list[dict[str, str]] = MEMORY_GRAPH.load_recent_chat_history(limit=MAX_HISTORY_MESSAGES)
+        except Exception:
+            self.history = []
         self.last_about_notes: bool = False
         self.graph_mtime: float = 0.0
         self.notes: list[dict[str, Any]] = []
@@ -8875,6 +9271,9 @@ class JarvisHandler(BaseHTTPRequestHandler):
             "/study/deadlines",
             "/colab/connect",
             "/colab/disconnect",
+            "/brain/api",
+            "/brain/gemini",
+            "/memory/chat-history/clear",
             "/creator/ideas",
             "/creator/script",
             "/creator/render",
@@ -8897,6 +9296,51 @@ class JarvisHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/colab/disconnect":
             self.send_json(HTTPStatus.OK, disconnect_colab_gpu())
+            return
+
+        if parsed.path == "/memory/chat-history/clear":
+            deleted_n = MEMORY_GRAPH.clear_chat_history()
+            with STATE.lock:
+                STATE.history = []
+            self.send_json(HTTPStatus.OK, {"ok": True, "cleared_messages": deleted_n})
+            return
+
+        if parsed.path == "/brain/api":
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+                abody = json.loads(self.rfile.read(clen).decode("utf-8")) if clen > 0 else {}
+                if not isinstance(abody, dict):
+                    raise ValueError("JSON body must be an object.")
+            except Exception as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Malformed JSON: {exc}"})
+                return
+            res_api = configure_api_brain(
+                str(abody.get("provider_id") or abody.get("provider") or "gemini"),
+                str(abody.get("api_key") or ""),
+                model=str(abody.get("model") or ""),
+                base_url=str(abody.get("base_url") or ""),
+                make_default=bool(abody.get("make_default", True)),
+                verify=bool(abody.get("verify", True)),
+            )
+            self.send_json(HTTPStatus.OK if res_api.get("ok") else HTTPStatus.BAD_REQUEST, res_api)
+            return
+
+        if parsed.path == "/brain/gemini":
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+                gbody = json.loads(self.rfile.read(clen).decode("utf-8")) if clen > 0 else {}
+                if not isinstance(gbody, dict):
+                    raise ValueError("JSON body must be an object.")
+            except Exception as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Malformed JSON: {exc}"})
+                return
+            res_gm = configure_gemini_api(
+                str(gbody.get("api_key") or ""),
+                model=str(gbody.get("model") or "gemini-4-hydrogen"),
+                make_default=bool(gbody.get("make_default", True)),
+                verify=bool(gbody.get("verify", True)),
+            )
+            self.send_json(HTTPStatus.OK if res_gm.get("ok") else HTTPStatus.BAD_REQUEST, res_gm)
             return
 
         if creator_del_match is not None:
@@ -9265,6 +9709,10 @@ class JarvisHandler(BaseHTTPRequestHandler):
                 STATE.history.append({"role": "assistant", "content": reply_text})
                 if len(STATE.history) > MAX_HISTORY_MESSAGES:
                     STATE.history = STATE.history[-MAX_HISTORY_MESSAGES:]
+            try:
+                MEMORY_GRAPH.append_chat_turn(question, reply_text)
+            except Exception:
+                pass
             payload: dict[str, Any] = {
                 "answer": reply_text,
                 "nodes": [],
@@ -10729,6 +11177,15 @@ class JarvisHandler(BaseHTTPRequestHandler):
             STATE.history.append({"role": "assistant", "content": answer})
             if len(STATE.history) > MAX_HISTORY_MESSAGES:
                 STATE.history = STATE.history[-MAX_HISTORY_MESSAGES:]
+        try:
+            MEMORY_GRAPH.append_chat_turn(question, answer)
+            auto_saved_fact = (
+                MEMORY_GRAPH.auto_remember_from_user_message(question)
+                if not is_furious_only_message(question)
+                else None
+            )
+        except Exception:
+            auto_saved_fact = None
 
         with STATE.lock:
             fb_info = STATE.get("last_brain_fallback")
