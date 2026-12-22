@@ -1499,7 +1499,7 @@
       // Wait window (ms) after the last speech chunk before dispatching the combined sentence.
       const FINISH_MS = 900;
       const IS_MUTED = new URLSearchParams(window.location.search).get('mute') === '1';
-      const WAKE_WORD_RE = /^\s*(?:hey[\s,]+)?jarvis\b[\s,.:;-]*(.*)$/i;
+      const WAKE_WORD_RE = /(?:^|[\s,]+)(?:(?:hey|hi|ok|okay|yo|hello)[\s,]+)?(?:jarvis|jarves|jarvas|javis|jervis)\b[\s,.:;-]*(.*)$/i;
 
       if (typeof GRAPH === 'undefined' || !GRAPH || !Array.isArray(GRAPH.nodes)) {
         document.getElementById('graph-stats').textContent = 'Missing graph-data.js — run python3 build.py first.';
@@ -2269,6 +2269,8 @@
       let preferredVoice = null;
       let activeUtterance = null;
       let speechKeepaliveTimer = null;
+      let speechWatchdogTimer = null;
+      let speechStartedAt = 0;
 
       let isSpeaking = false;
       let isThinking = false;
@@ -2277,6 +2279,11 @@
       let manualStopRequested = false;
       let recognition = null;
       let restartTimer = null;
+      let speechLang = (navigator.language && navigator.language.toLowerCase().startsWith('en'))
+        ? navigator.language
+        : 'en-US';
+      let consecutiveSpeechErrors = 0;
+      let wakeHintTimer = null;
 
       let speechBuffer = '';
       let finishTimer = null;
@@ -2421,6 +2428,8 @@
       function stopSpeaking(updateStatus = true) {
         clearInterval(speechKeepaliveTimer);
         speechKeepaliveTimer = null;
+        clearTimeout(speechWatchdogTimer);
+        speechWatchdogTimer = null;
         activeUtterance = null;
         isSpeaking = false;
         let wasActive = false;
@@ -2472,23 +2481,9 @@
 
           activeUtterance = utterance;
           isSpeaking = true;
+          speechStartedAt = Date.now();
+          let utteranceDidStart = false;
           setVoiceStatus('speaking', spoken);
-
-          clearInterval(speechKeepaliveTimer);
-          speechKeepaliveTimer = setInterval(() => {
-            if (isSpeaking && window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
-              window.speechSynthesis.resume();
-            } else {
-              clearInterval(speechKeepaliveTimer);
-              speechKeepaliveTimer = null;
-            }
-          }, 8000);
-
-          utterance.onstart = () => {
-            if (activeUtterance !== utterance) return;
-            isSpeaking = true;
-            setVoiceStatus('speaking', spoken);
-          };
 
           const finishSpeaking = () => {
             if (activeUtterance !== utterance) return;
@@ -2496,9 +2491,43 @@
             isSpeaking = false;
             clearInterval(speechKeepaliveTimer);
             speechKeepaliveTimer = null;
+            clearTimeout(speechWatchdogTimer);
+            speechWatchdogTimer = null;
             if (!isThinking) {
               setVoiceStatus(isListening ? 'listening' : 'idle');
             }
+          };
+
+          clearInterval(speechKeepaliveTimer);
+          speechKeepaliveTimer = setInterval(() => {
+            if (activeUtterance !== utterance) {
+              clearInterval(speechKeepaliveTimer);
+              speechKeepaliveTimer = null;
+              return;
+            }
+            if (window.speechSynthesis.speaking) {
+              if (!window.speechSynthesis.paused) {
+                window.speechSynthesis.resume();
+              }
+            } else if (!window.speechSynthesis.pending && (utteranceDidStart || (Date.now() - speechStartedAt) > 2500)) {
+              // Chromium/macOS occasionally drops onend: never let isSpeaking deadlock the mic!
+              finishSpeaking();
+            }
+          }, 2500);
+
+          // Safety watchdog: if Chrome TTS fails to start within 3.5s, unblock mic cleanly
+          clearTimeout(speechWatchdogTimer);
+          speechWatchdogTimer = setTimeout(() => {
+            if (activeUtterance === utterance && !utteranceDidStart && !window.speechSynthesis.speaking) {
+              finishSpeaking();
+            }
+          }, 3500);
+
+          utterance.onstart = () => {
+            if (activeUtterance !== utterance) return;
+            utteranceDidStart = true;
+            isSpeaking = true;
+            setVoiceStatus('speaking', spoken);
           };
 
           utterance.onend = finishSpeaking;
@@ -2524,8 +2553,8 @@
         if (!hasPrimedAudio) {
           hasPrimedAudio = true;
           const target = event && event.target;
-          const clickedMic = Boolean(target && target.closest && target.closest('#btn-mic'));
-          if (pendingSpeechText && !clickedMic) {
+          const clickedVoiceBtn = Boolean(target && target.closest && target.closest('#btn-mic, #btn-handsfree'));
+          if (pendingSpeechText && !clickedVoiceBtn) {
             const queued = pendingSpeechText;
             pendingSpeechText = null;
             speak(queued);
@@ -2615,19 +2644,27 @@
         }
 
         if (handsFree) {
-          // Wake word gate: only sentences starting with "Jarvis" or "hey Jarvis" are sent.
-          // Anything without the wake word is silently discarded — never logged, never sent anywhere.
+          // Wake word gate: only sentences containing "Jarvis" / "Hey Jarvis" are sent.
+          // Anything without the wake word is never logged or sent anywhere, but show a brief
+          // local hint so the user can see the microphone IS picking up their voice.
           const match = WAKE_WORD_RE.exec(phrase);
           if (!match) {
             if (!isThinking && !isSpeaking) {
-              setVoiceStatus(isListening ? 'listening' : 'idle');
+              setVoiceStatus('listening', `Heard "${phrase.slice(0, 42)}" — say "Jarvis …" or click Mic`);
+              clearTimeout(wakeHintTimer);
+              wakeHintTimer = setTimeout(() => {
+                if (!isThinking && !isSpeaking && isListening) {
+                  setVoiceStatus('listening');
+                }
+              }, 2400);
             }
             return;
           }
+          clearTimeout(wakeHintTimer);
           const command = (match[1] || '').trim();
           if (!command) {
             if (!isThinking && !isSpeaking) {
-              setVoiceStatus('listening', 'Listening for your question…');
+              setVoiceStatus('listening', 'Yes sir — listening for your command…');
             }
             return;
           }
@@ -2660,6 +2697,21 @@
 
       const SpeechRecognitionCtor = window.webkitSpeechRecognition || window.SpeechRecognition || null;
 
+      function resetRecognitionInstance() {
+        if (!recognition) return;
+        try {
+          recognition.onstart = null;
+          recognition.onresult = null;
+          recognition.onerror = null;
+          recognition.onend = null;
+          recognition.onsoundstart = null;
+          recognition.onspeechstart = null;
+          recognition.abort();
+        } catch (_) {}
+        recognition = null;
+        isListening = false;
+      }
+
       function ensureRecognition() {
         if (recognition || !SpeechRecognitionCtor) return recognition;
 
@@ -2667,17 +2719,25 @@
         rec.continuous = true;
         rec.interimResults = true;
         rec.maxAlternatives = 1;
-        rec.lang = navigator.language || 'en-US';
+        rec.lang = speechLang;
 
         rec.onstart = () => {
           isListening = true;
+          consecutiveSpeechErrors = 0;
           updateListeningButtons();
           if (!isThinking && !isSpeaking) {
             setVoiceStatus('listening');
           }
         };
 
+        rec.onspeechstart = () => {
+          if (!isThinking && !isSpeaking && !handsFree) {
+            setVoiceStatus('listening', 'Hearing your voice…');
+          }
+        };
+
         rec.onresult = (event) => {
+          consecutiveSpeechErrors = 0;
           let finalChunk = '';
           let interimChunk = '';
 
@@ -2693,6 +2753,20 @@
           }
 
           if (!finalChunk && !interimChunk) return;
+
+          // Self-heal if Chromium dropped speechSynthesis.onend so mic is never muted permanently
+          if (
+            isSpeaking &&
+            'speechSynthesis' in window &&
+            !window.speechSynthesis.speaking &&
+            !window.speechSynthesis.pending &&
+            (Date.now() - speechStartedAt) > 1200
+          ) {
+            isSpeaking = false;
+            activeUtterance = null;
+            clearInterval(speechKeepaliveTimer);
+            speechKeepaliveTimer = null;
+          }
 
           // While JARVIS is speaking or thinking, allow instant "stop"/"wait" barge-in
           // and ignore other mic audio so JARVIS never triggers on its own voice.
@@ -2724,21 +2798,68 @@
         };
 
         rec.onerror = (event) => {
-          const err = event && event.error ? event.error : '';
+          const err = event && event.error ? String(event.error) : '';
           if (err === 'not-allowed' || err === 'service-not-allowed') {
             handsFree = false;
             manualStopRequested = true;
-            isListening = false;
+            resetRecognitionInstance();
             clearSpeechBuffer();
             updateListeningButtons();
-            setVoiceStatus('idle', 'Microphone permission denied.');
-          } else if (err === 'audio-capture') {
+            setVoiceStatus('idle', 'Microphone permission denied — allow mic in Chrome & macOS Privacy settings.');
+            return;
+          }
+          if (err === 'audio-capture') {
             handsFree = false;
             manualStopRequested = true;
-            isListening = false;
+            resetRecognitionInstance();
             clearSpeechBuffer();
             updateListeningButtons();
-            setVoiceStatus('idle', 'No microphone detected.');
+            setVoiceStatus('idle', 'No microphone audio detected — check System Settings > Sound > Input.');
+            return;
+          }
+          if (err === 'language-not-supported') {
+            speechLang = 'en-US';
+            resetRecognitionInstance();
+            setVoiceStatus('listening', 'Switched speech recognizer to en-US — reconnecting…');
+            return;
+          }
+          if (err === 'network') {
+            consecutiveSpeechErrors += 1;
+            if (consecutiveSpeechErrors >= 2 && speechLang !== 'en-US') {
+              speechLang = 'en-US';
+            }
+            resetRecognitionInstance();
+            updateListeningButtons();
+            setVoiceStatus(
+              handsFree ? 'listening' : 'idle',
+              handsFree
+                ? 'Chrome speech service network error — retrying… (or type below)'
+                : 'Chrome speech service network error — check internet/VPN or try again.'
+            );
+            if (handsFree && !manualStopRequested) {
+              const backoff = Math.min(4000, 900 * consecutiveSpeechErrors);
+              clearTimeout(restartTimer);
+              restartTimer = setTimeout(() => {
+                if (handsFree && !manualStopRequested) startRecognition();
+              }, backoff);
+            }
+            return;
+          }
+          if (err === 'aborted') {
+            resetRecognitionInstance();
+            updateListeningButtons();
+            if (handsFree && !manualStopRequested) {
+              clearTimeout(restartTimer);
+              restartTimer = setTimeout(() => {
+                if (handsFree && !manualStopRequested) startRecognition();
+              }, 700);
+            } else if (!isThinking && !isSpeaking) {
+              setVoiceStatus('idle', 'Mic interrupted (another tab may be using the mic) — click Mic to retry.');
+            }
+            return;
+          }
+          if (err === 'no-speech' && !handsFree && !isThinking && !isSpeaking) {
+            setVoiceStatus('idle', 'Didn’t hear speech — click Mic and speak closer to the mic.');
           }
         };
 
@@ -2748,11 +2869,12 @@
 
           if (handsFree && !manualStopRequested) {
             clearTimeout(restartTimer);
+            const delay = consecutiveSpeechErrors > 0 ? Math.min(4000, 900 * consecutiveSpeechErrors) : 300;
             restartTimer = setTimeout(() => {
               if (handsFree && !manualStopRequested) {
                 startRecognition();
               }
-            }, 250);
+            }, delay);
             return;
           }
 
@@ -2766,7 +2888,7 @@
       }
 
       function startRecognition() {
-        const rec = ensureRecognition();
+        let rec = ensureRecognition();
         if (!rec) {
           setVoiceStatus('idle', 'Speech recognition unavailable in this browser (use Chrome/Edge).');
           return;
@@ -2776,8 +2898,17 @@
         if (isListening) return;
         try {
           rec.start();
-        } catch (_) {
-          // Ignore InvalidStateError if already starting
+        } catch (err) {
+          // Recover cleanly if Chromium left a stale recognition instance after an AudioService restart
+          resetRecognitionInstance();
+          rec = ensureRecognition();
+          if (rec) {
+            try {
+              rec.start();
+            } catch (_) {
+              setVoiceStatus('idle', 'Could not start microphone — click Mic again or press Cmd+R.');
+            }
+          }
         }
       }
 
@@ -2832,6 +2963,8 @@
         clearSpeechBuffer();
         updateListeningButtons();
         if (handsFree) {
+          stopSpeaking(false);
+          resetRecognitionInstance();
           startRecognition();
           setVoiceStatus('listening');
         } else {
