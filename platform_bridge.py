@@ -276,7 +276,7 @@ def _run_powershell(script: str, *, timeout: float = 15.0) -> tuple[bool, str, s
         kwargs["creationflags"] = create_no_window
     try:
         proc = subprocess.run(
-            [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+            [ps, "-NoProfile", "-NonInteractive", "-Command", script],
             **kwargs,
         )
         return proc.returncode == 0, (proc.stdout or "").strip(), (proc.stderr or "").strip()

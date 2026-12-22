@@ -6117,17 +6117,37 @@ class TestCrossPlatformWindowsParity(unittest.TestCase):
         self.assertEqual(img_type, 1)
         self.assertGreaterEqual(count, 4)
 
-        # Verify Windows installer & launcher files exist and contain expected commands
+        # Verify Windows installer & launcher files exist and contain expected commands (no .vbs / Bypass heuristics)
         for fname in (
             "setup_windows.bat",
             "JARVIS.bat",
-            "JARVIS.vbs",
             "scripts/launch_jarvis_windows.py",
             "scripts/create_windows_shortcut.py",
         ):
             self.assertTrue((root / fname).is_file(), f"Missing Windows asset: {fname}")
-        self.assertIn("requirements.txt", (root / "setup_windows.bat").read_text(encoding="utf-8"))
-        self.assertIn("launch_jarvis_windows.py", (root / "JARVIS.vbs").read_text(encoding="utf-8"))
+        self.assertFalse((root / "JARVIS.vbs").exists(), "JARVIS.vbs should be removed in favor of direct pythonw.exe shortcut")
+        self.assertNotIn("ExecutionPolicy", (root / "platform_bridge.py").read_text(encoding="utf-8"))
+        setup_bat = (root / "setup_windows.bat").read_text(encoding="utf-8")
+        self.assertIn("requirements.txt", setup_bat)
+        # Ensure cmd.exe batch safety: never embed parentheses inside if (...) blocks or parse-time %errorlevel% inside blocks
+        for bat_name in ("setup_windows.bat", "JARVIS.bat"):
+            bat_lines = (root / bat_name).read_text(encoding="utf-8").splitlines()
+            in_paren_block = False
+            for idx, ln in enumerate(bat_lines, start=1):
+                stripped = ln.strip()
+                if stripped.lower().startswith("rem ") or stripped.startswith("::"):
+                    continue
+                if in_paren_block:
+                    if stripped == ")":
+                        in_paren_block = False
+                        continue
+                    self.assertNotIn(")", stripped, f"{bat_name}:{idx} has unescaped ')' inside (...) block: {ln}")
+                    self.assertNotIn("%errorlevel%", stripped.lower(), f"{bat_name}:{idx} uses parse-time %errorlevel% inside (...) block")
+                elif stripped.endswith("("):
+                    in_paren_block = True
+        shortcut_src = (root / "scripts" / "create_windows_shortcut.py").read_text(encoding="utf-8")
+        self.assertIn("pythonw.exe", shortcut_src)
+        self.assertIn("launch_jarvis_windows.py", shortcut_src)
 
         # Verify Windows Task Scheduler morning briefing template generator
         with tempfile.TemporaryDirectory() as td:

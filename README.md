@@ -8,7 +8,7 @@ A privacy-first AI desktop assistant for **macOS** and **Windows 10 / 11** combi
 
 | Capability | macOS | Windows 10 / 11 |
 |---|---|---|
-| **Desktop App Launcher** | Native `/Applications/JARVIS.app` (Spotlight / Launchpad / Dock) | 1-click `setup_windows.bat` → **Desktop & Start Menu `JARVIS`** shortcut (`JARVIS.ico` + frameless Chrome/Edge `--app` window via windowless `JARVIS.vbs`) |
+| **Desktop App Launcher** | Native `/Applications/JARVIS.app` (Spotlight / Launchpad / Dock) | 1-click `setup_windows.bat` → **Desktop & Start Menu `JARVIS`** shortcut (`JARVIS.ico` + frameless Chrome/Edge `--app` window via silent `pythonw.exe`) |
 | **AI Brains & Memory** | Gemini, Claude, OpenAI, Groq, Grok, DeepSeek, OpenRouter, Custom, Colab GPU, Local Ollama + SQLite Persistent Chat History | **Identical** — all 8 Cloud API providers, Colab GPU, Windows Ollama + SQLite Persistent Chat History |
 | **3D Knowledge Galaxy & Study PDFs** | Interactive WebGL Galaxy, `/remember`, FTS5 PDF/Markdown/BibTeX RAG, Socratic Quizzing, Anki CSV export | **Identical** |
 | **Reminders & Calendar** | Native EventKit (`<50 ms`) + JXA Apple Reminders/Calendar | Built-in SQLite Reminders & Calendar (`jarvis_state.db`) + Windows Toast notifications + optional Outlook Classic COM sync |
@@ -72,7 +72,7 @@ copy profile.example.md profile.md
 
 #### Launching & Windows-Specific Extra Steps
 1. **Launch JARVIS anytime:**
-   Press the **Windows Key**, type **`JARVIS`**, and hit **Enter** (or double-click the Desktop icon / `JARVIS.bat`). No black console window opens — `JARVIS.vbs` starts `server.py` silently in the background and opens Chrome/Edge in frameless desktop app mode. *(Press `Ctrl+R` inside the window to reload the HUD; logs are saved at `%LOCALAPPDATA%\JARVIS\server.log`.)*
+   Press the **Windows Key**, type **`JARVIS`**, and hit **Enter** (or double-click the Desktop icon / `JARVIS.bat`). No black console window opens — `.venv\Scripts\pythonw.exe` starts `server.py` silently in the background and opens Chrome/Edge in frameless desktop app mode. *(Press `Ctrl+R` inside the window to reload the HUD; logs are saved at `%LOCALAPPDATA%\JARVIS\server.log`.)*
 2. **Connect your AI Brain (required if not using local Ollama):**
    - Click **`GPU: LOCAL`** in the top-right bar → under **Cloud API Key**, pick **Google Gemini (AI Studio)** (free tier, no card) or **Groq** / **Claude** / **OpenAI**, paste your key, and click **Connect API**.
 3. **Connect Email on Windows (different from macOS):**

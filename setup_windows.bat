@@ -1,55 +1,64 @@
 @echo off
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
-set PYTHONUTF8=1
-set OLLAMA_MAX_LOADED_MODELS=1
+set "PYTHONUTF8=1"
+set "OLLAMA_MAX_LOADED_MODELS=1"
 
 echo ============================================================
 echo   J.A.R.V.I.S - Windows 10 / 11 One-Click Installer
 echo ============================================================
 echo.
 
-REM 1. Find Python 3.9+
+REM 1. Detect Python 3.9+ cleanly without nested parentheses blocks
 set "PY_CMD="
-where py >nul 2>&1
-if %errorlevel%==0 (
-    py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" >nul 2>&1
-    if !errorlevel!==0 set "PY_CMD=py -3"
+
+py -3 -c "import sys; sys.exit(0 if sys.version_info.major >= 3 and sys.version_info.minor >= 9 else 1)" >nul 2>&1
+if not errorlevel 1 (
+    set "PY_CMD=py -3"
+    goto :found_py
 )
-if not defined PY_CMD (
-    where python >nul 2>&1
-    if %errorlevel%==0 (
-        python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" >nul 2>&1
-        if !errorlevel!==0 set "PY_CMD=python"
-    )
+
+python -c "import sys; sys.exit(0 if sys.version_info.major >= 3 and sys.version_info.minor >= 9 else 1)" >nul 2>&1
+if not errorlevel 1 (
+    set "PY_CMD=python"
+    goto :found_py
 )
-if not defined PY_CMD (
-    echo [ERROR] Python 3.9+ was not found on PATH.
-    echo Install it with:  winget install Python.Python.3.12
-    echo Then close and re-run setup_windows.bat.
-    pause
-    exit /b 1
+
+python3 -c "import sys; sys.exit(0 if sys.version_info.major >= 3 and sys.version_info.minor >= 9 else 1)" >nul 2>&1
+if not errorlevel 1 (
+    set "PY_CMD=python3"
+    goto :found_py
 )
+
+echo [ERROR] Python 3.9+ was not found on PATH.
+echo Install it with:  winget install Python.Python.3.12
+echo Then close and re-run setup_windows.bat.
+pause
+exit /b 1
+
+:found_py
 echo [1/6] Found Python: %PY_CMD%
 
 REM 2. Create virtual environment
-if not exist ".venv\Scripts\python.exe" (
-    echo [2/6] Creating virtual environment (.venv)...
-    %PY_CMD% -m venv .venv
-    if !errorlevel! neq 0 (
-        echo [ERROR] Failed to create .venv.
-        pause
-        exit /b 1
-    )
-) else (
-    echo [2/6] Using existing .venv
+if exist ".venv\Scripts\python.exe" goto :venv_ready
+echo [2/6] Creating virtual environment .venv...
+%PY_CMD% -m venv .venv
+if errorlevel 1 (
+    echo [ERROR] Failed to create .venv.
+    pause
+    exit /b 1
 )
+goto :install_deps
 
+:venv_ready
+echo [2/6] Using existing .venv
+
+:install_deps
 REM 3. Install Python dependencies (platform-gated requirements.txt skips macOS pyobjc automatically)
 echo [3/6] Installing Python dependencies...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip >nul 2>&1
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
-if %errorlevel% neq 0 (
+if errorlevel 1 (
     echo [ERROR] pip install failed. Check your internet connection and retry.
     pause
     exit /b 1
@@ -65,40 +74,42 @@ if not exist "profile.md" if exist "profile.example.md" copy /y "profile.example
 REM 5. Build initial 3D Knowledge Galaxy index
 echo [5/6] Building 3D Knowledge Galaxy graph...
 ".venv\Scripts\python.exe" build.py
-if %errorlevel% neq 0 (
-    echo [WARN] build.py returned a warning; continuing...
-)
+if errorlevel 1 echo [WARN] build.py returned a warning; continuing...
 
 REM Optional: Install Remotion Studio deps if Node.js is installed
 where npm >nul 2>&1
-if %errorlevel%==0 (
-    if exist "remotion_studio\package.json" if not exist "remotion_studio\node_modules" (
-        echo [Optional] Installing Remotion Shorts Studio packages...
-        pushd remotion_studio
-        call npm install
-        popd
-    )
-) else (
+if errorlevel 1 goto :skip_remotion
+if not exist "remotion_studio\package.json" goto :skip_remotion
+if exist "remotion_studio\node_modules" goto :skip_remotion
+echo [Optional] Installing Remotion Shorts Studio packages...
+pushd remotion_studio
+call npm install
+popd
+goto :create_shortcuts
+
+:skip_remotion
+where npm >nul 2>&1
+if errorlevel 1 (
     echo [Tip] Node.js not found - optional Shorts Studio requires Node.js LTS + ffmpeg:
     echo       winget install OpenJS.NodeJS.LTS Gyan.FFmpeg
 )
 
+:create_shortcuts
 REM 6. Create Desktop & Start Menu shortcuts with glowing JARVIS icon
-echo [6/6] Creating Desktop and Start Menu shortcuts (JARVIS)...
+echo [6/6] Creating Desktop and Start Menu shortcuts for JARVIS...
 ".venv\Scripts\python.exe" scripts\create_windows_shortcut.py
 
 echo.
 echo ============================================================
 echo   JARVIS Setup Complete!
-echo   - Launch anytime from your Desktop, Start Menu ("JARVIS"),
-echo     or by double-clicking JARVIS.bat
-echo   - Inside JARVIS, click "GPU: LOCAL" (top-right) to add a
-echo     free Gemini / Groq / Claude / ChatGPT API key or connect
-echo     Gmail / Outlook IMAP inbox.
+echo   - Launch anytime from your Desktop, Start Menu, or JARVIS.bat
+echo   - Inside JARVIS, click "GPU: LOCAL" in the top-right bar to add
+echo     a free Gemini / Groq / Claude / ChatGPT API key or connect
+echo     your Gmail / Outlook IMAP inbox.
 echo ============================================================
 echo.
-set /p LAUNCH_NOW="Launch JARVIS now? (Y/n): "
-if /i not "%LAUNCH_NOW%"=="n" (
-    call "%~dp0JARVIS.bat"
-)
+set "LAUNCH_NOW=Y"
+set /p "LAUNCH_NOW=Launch JARVIS now? [Y/n]: "
+if /i "%LAUNCH_NOW%"=="n" exit /b 0
+call "%~dp0JARVIS.bat"
 exit /b 0

@@ -391,7 +391,8 @@ def read_contacts_from_whatsapp_sqlite(
     results: list[tuple[str, list[str], list[str]]] = []
 
     def _open_ro(path: Path) -> sqlite3.Connection:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        uri = path.resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
         conn.execute("PRAGMA query_only = ON;")
         return conn
 

@@ -196,6 +196,12 @@ def build_graph(notes_dir: Path) -> tuple[dict, list[dict]]:
 
 
 def main() -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if _stream is not None and hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     parser = argparse.ArgumentParser(description="Build 3D Knowledge Galaxy data from Markdown notes.")
     parser.add_argument(
         "notes_dir",

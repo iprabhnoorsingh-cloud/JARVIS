@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Create native Windows Desktop and Start Menu shortcuts (`JARVIS.lnk`) with the
-glowing JARVIS icon (`app\\JARVIS.ico`), launching silently via `JARVIS.vbs`.
+glowing JARVIS icon (`app\\JARVIS.ico`), launching silently via `.venv\\Scripts\\pythonw.exe`.
 
 Run on Windows:
     .venv\\Scripts\\python.exe scripts\\create_windows_shortcut.py
@@ -23,20 +23,22 @@ import platform_bridge
 def build_shortcut_powershell(
     shortcut_path: Path,
     *,
-    vbs_path: Path,
+    pythonw_path: Path,
+    launcher_path: Path,
     icon_path: Path,
     working_dir: Path,
 ) -> str:
     s_lnk = str(shortcut_path).replace("'", "''")
-    s_vbs = str(vbs_path).replace("'", "''")
+    s_pyw = str(pythonw_path).replace("'", "''")
+    s_launcher = str(launcher_path).replace("'", "''")
     s_ico = str(icon_path).replace("'", "''")
     s_cwd = str(working_dir).replace("'", "''")
     return (
         "$ErrorActionPreference='Stop'\n"
         "$WshShell = New-Object -ComObject WScript.Shell\n"
         f"$Shortcut = $WshShell.CreateShortcut('{s_lnk}')\n"
-        "$Shortcut.TargetPath = 'wscript.exe'\n"
-        f"$Shortcut.Arguments = '//B \"{s_vbs}\"'\n"
+        f"$Shortcut.TargetPath = '{s_pyw}'\n"
+        f"$Shortcut.Arguments = '\"{s_launcher}\"'\n"
         f"$Shortcut.WorkingDirectory = '{s_cwd}'\n"
         "$Shortcut.Description = 'J.A.R.V.I.S — Personal AI Assistant & 3D Knowledge Galaxy'\n"
         + (f"$Shortcut.IconLocation = '{s_ico},0'\n" if icon_path.is_file() else "")
@@ -54,7 +56,10 @@ def create_windows_shortcuts(
     if not platform_bridge.is_windows():
         raise RuntimeError("create_windows_shortcuts() must be run on Windows.")
 
-    vbs_path = (project_root / "JARVIS.vbs").resolve()
+    pyw_path = (project_root / ".venv" / "Scripts" / "pythonw.exe").resolve()
+    if not pyw_path.is_file():
+        pyw_path = Path(sys.executable).resolve()
+    launcher_path = (project_root / "scripts" / "launch_jarvis_windows.py").resolve()
     icon_path = (project_root / "app" / "JARVIS.ico").resolve()
     created: list[Path] = []
 
@@ -73,7 +78,8 @@ def create_windows_shortcuts(
     for lnk in targets:
         ps = build_shortcut_powershell(
             lnk,
-            vbs_path=vbs_path,
+            pythonw_path=pyw_path,
+            launcher_path=launcher_path,
             icon_path=icon_path,
             working_dir=project_root.resolve(),
         )
@@ -95,7 +101,7 @@ def main() -> int:
         for p in created:
             print(f"[JARVIS] Created shortcut: {p}")
     else:
-        print("[JARVIS] No shortcuts created. You can launch JARVIS directly via JARVIS.bat or JARVIS.vbs.")
+        print("[JARVIS] No shortcuts created. You can launch JARVIS directly via JARVIS.bat.")
     return 0
 
 
