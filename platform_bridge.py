@@ -1245,13 +1245,36 @@ def windows_whatsapp_send(phone: str, text: str) -> dict[str, Any]:
             "detail": "Opened WhatsApp Web with your message pre-filled — press Enter to send.",
         }
 
-    # Focus WhatsApp Desktop window and press Enter after brief load delay
+    # Poll up to ~5s for the green Send button in WhatsApp UIA, click it directly, fallback to {ENTER}
     ps = (
         "$ErrorActionPreference='SilentlyContinue'\n"
-        "Start-Sleep -Milliseconds 1800\n"
+        "Add-Type -AssemblyName UIAutomationClient\n"
+        "Add-Type -AssemblyName UIAutomationTypes\n"
+        "Start-Sleep -Milliseconds 900\n"
+        "$deadline = (Get-Date).AddSeconds(5)\n"
+        "$root = [System.Windows.Automation.AutomationElement]::RootElement\n"
+        "$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'WhatsApp')\n"
+        "$btnCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)\n"
+        "while ((Get-Date) -lt $deadline) {\n"
+        "  $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)\n"
+        "  if ($win) {\n"
+        "    $btns = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)\n"
+        "    foreach ($b in $btns) {\n"
+        "      $nm = ([string]$b.Current.Name).Trim()\n"
+        "      if ($nm -match '(?i)^send(\\s+message)?$') {\n"
+        "        try {\n"
+        "          $inv = $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)\n"
+        "          $inv.Invoke()\n"
+        "          Write-Output 'SENT'\n"
+        "          exit 0\n"
+        "        } catch {}\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "  Start-Sleep -Milliseconds 350\n"
+        "}\n"
         "$wshell = New-Object -ComObject WScript.Shell\n"
         "$focused = $wshell.AppActivate('WhatsApp')\n"
-        "if (-not $focused) { Start-Sleep -Milliseconds 800; $focused = $wshell.AppActivate('WhatsApp') }\n"
         "if ($focused) {\n"
         "  Start-Sleep -Milliseconds 400\n"
         "  $wshell.SendKeys('{ENTER}')\n"
@@ -1260,7 +1283,7 @@ def windows_whatsapp_send(phone: str, text: str) -> dict[str, Any]:
         "  Write-Output 'NOT_FOCUSED'\n"
         "}\n"
     )
-    ps_ok, stdout, stderr = _run_powershell(ps, timeout=12.0)
+    ps_ok, stdout, stderr = _run_powershell(ps, timeout=16.0)
     if ps_ok and "SENT" in stdout:
         return {"ok": True, "partial": False, "backend": "windows_whatsapp"}
     return {

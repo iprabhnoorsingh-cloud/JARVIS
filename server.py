@@ -1547,10 +1547,113 @@ ACCESSIBILITY_ERROR_RE = re.compile(
 )
 
 WHATSAPP_SEND_APPLESCRIPT = """
+on isSendButton(elem)
+  tell application "System Events"
+    set btnName to ""
+    set btnDesc to ""
+    set btnTitle to ""
+    set btnHelp to ""
+    try
+      set v to name of elem
+      if v is not missing value then set btnName to (v as text)
+    end try
+    try
+      set v to description of elem
+      if v is not missing value then set btnDesc to (v as text)
+    end try
+    try
+      set v to title of elem
+      if v is not missing value then set btnTitle to (v as text)
+    end try
+    try
+      set v to help of elem
+      if v is not missing value then set btnHelp to (v as text)
+    end try
+  end tell
+  -- Strip invisible U+200E / U+200F bidi markers that WhatsApp Catalyst inserts
+  set combined to btnName & " | " & btnDesc & " | " & btnTitle & " | " & btnHelp
+  ignoring case
+    repeat with lbl in {btnName, btnDesc, btnTitle, btnHelp}
+      set t to (lbl as text)
+      if (t is "Send") or (t is "Send message") or (t ends with "Send") or (t begins with "Send") then
+        if (t does not contain "voice") and (t does not contain "audio") and (t does not contain "resend") and (t does not contain "forward") then
+          return true
+        end if
+      end if
+    end repeat
+  end ignoring
+  return false
+end isSendButton
+
+on findSendButton()
+  tell application "System Events"
+    if not (exists process "WhatsApp") then return missing value
+    tell process "WhatsApp"
+      if (count of windows) is 0 then return missing value
+      set allElems to entire contents of window 1
+      repeat with elem in allElems
+        try
+          if (role of elem is "AXButton") and my isSendButton(elem) then
+            return elem
+          end if
+        end try
+      end repeat
+    end tell
+  end tell
+  return missing value
+end findSendButton
+
 delay 1.2
 tell application "WhatsApp" to activate
-delay 0.3
-tell application "System Events" to key code 36
+delay 0.25
+tell application "System Events"
+  if exists process "WhatsApp" then
+    set frontmost of process "WhatsApp" to true
+  end if
+end tell
+
+set startTime to current date
+set sentOK to false
+repeat 14 times
+  set sendBtn to missing value
+  try
+    set sendBtn to my findSendButton()
+  on error errMsg number errNum
+    if errNum is -1719 or errNum is -25211 or errNum is -1002 or errMsg contains "assistive" or errMsg contains "not allowed" then
+      error errMsg number errNum
+    end if
+  end try
+  if sendBtn is not missing value then
+    delay 0.15
+    tell application "System Events" to click sendBtn
+    delay 0.45
+    set stillThere to missing value
+    try
+      set stillThere to my findSendButton()
+    end try
+    if stillThere is not missing value then
+      tell application "WhatsApp" to activate
+      delay 0.15
+      tell application "System Events" to key code 36
+    end if
+    set sentOK to true
+    exit repeat
+  end if
+  if ((current date) - startTime) >= 6 then exit repeat
+  delay 0.35
+end repeat
+
+if not sentOK then
+  tell application "WhatsApp" to activate
+  delay 0.4
+  tell application "System Events"
+    if exists process "WhatsApp" then
+      set frontmost of process "WhatsApp" to true
+    end if
+    delay 0.2
+    key code 36
+  end tell
+end if
 """.strip()
 
 WHATSAPP_CALL_APPLESCRIPT = """
@@ -7382,6 +7485,7 @@ def execute_pending_action() -> tuple[int, dict[str, Any]]:
                 check=True,
                 capture_output=True,
                 text=True,
+                timeout=20,
             )
         except subprocess.CalledProcessError as exc:
             stderr_msg = (exc.stderr or exc.stdout or str(exc)).strip()

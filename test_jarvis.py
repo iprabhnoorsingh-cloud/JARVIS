@@ -1471,6 +1471,16 @@ class TestWhatsAppDraftAndConfirm(unittest.TestCase):
                     capture_output=True,
                 )
                 self.assertEqual(proc.returncode, 0, f"osacompile failed: {proc.stderr}")
+                out_send_scpt = str(Path(tmpdir) / "wa_send.scpt")
+                proc_send = subprocess.run(
+                    ["osacompile", "-o", out_send_scpt],
+                    input=server.WHATSAPP_SEND_APPLESCRIPT,
+                    text=True,
+                    capture_output=True,
+                )
+                self.assertEqual(proc_send.returncode, 0, f"WHATSAPP_SEND_APPLESCRIPT osacompile failed: {proc_send.stderr}")
+                self.assertIn("isSendButton", server.WHATSAPP_SEND_APPLESCRIPT)
+                self.assertIn("click sendBtn", server.WHATSAPP_SEND_APPLESCRIPT)
 
     def test_whatsapp_natural_conversational_connectors_and_tell_guards(self) -> None:
         cases = [
