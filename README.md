@@ -15,6 +15,7 @@ A privacy-first AI desktop assistant for **macOS** and **Windows 10 / 11** combi
 | **Email (24h Briefing, Search, Drafts, Commitments, Writing Style)** | Read-only Apple Mail SQLite + AppleScript + optional IMAP | **Built-in IMAP Connector** (Gmail App Password, Outlook/Hotmail, iCloud, Yahoo, Custom in the HUD) + Outlook Classic COM + `mailto:` |
 | **WhatsApp Messages, Calls & Briefings** | `whatsapp://` + macOS Accessibility + Read-Only SQLite Contacts | `whatsapp://` + PowerShell UI Automation (`SendKeys` / Voice Call / Sidebar) + Windows WhatsApp SQLite & `.csv`/`.vcf` Contacts |
 | **Safety Policy & "Undo That"** | 4-Tier Policy Engine + Taint Wall + macOS Finder Trash | 4-Tier Policy Engine + Taint Wall + native **Windows Recycle Bin** (`SHFileOperationW`) |
+| **Everyday Computer Pilot & Music** | New Chrome/browser tabs, Spotify / Apple Music / YouTube / YouTube Music playback with saved default + per-command override, Volume/Dark Mode/Screenshots (+ Undo), Timers, Clipboard, Safe Files, **Screen Vision** (`"what's on my screen?"`), & **Universal Tool-Calling for ALL AI Brains** | **Identical** — Chrome/Edge tabs, Win32 media keys & volume, Windows Light/Dark theme, Pillow/PowerShell screenshots (+ Recycle Bin Undo), Timers, Clipboard, Safe Files, **Screen Vision**, & Universal Tool-Calling |
 | **Live Web Search, Weather & News** | Keyless Open-Meteo, Google News RSS, DDGS failover, `open` browser | **Identical** (`os.startfile` native browser launch) |
 | **YouTube Shorts & Reels Studio** | Remotion React/TS + free `edge-tts` Neural TTS (offline `say` fallback) + YouTube API v3 | Remotion React/TS (`npx.cmd`) + free `edge-tts` Neural TTS (offline **Windows SAPI** fallback) + YouTube API v3 |
 
@@ -215,6 +216,8 @@ JARVIS reads contacts strictly from your local, gitignored `contacts.json` (plus
 
 | Category | Example Commands |
 |---|---|
+| **Browser, Music & Media** | *"Open a new Chrome tab and search Python decorators"* · *"Open GitHub"* · *"Play Starboy"* (uses your saved default) · *"Play Blinding Lights from YouTube"* (one-off override) · *"Change my music app from Spotify to Apple Music"* · *"Pause music"* / *"Next track"* |
+| **Computer Pilot & Screen Vision** | *"Open VS Code"* · *"Close Spotify"* (Tier 3 confirm) · *"Set volume to 40%"* · *"Toggle dark mode"* · *"Take a screenshot"* · *"Undo that"* · *"Start a 25 minute timer"* · *"Battery and CPU status"* · *"Summarize my clipboard"* · *"What's on my screen?"* · *"Open VS Code, play lo-fi beats on YouTube, set volume to 35%, and start a 25 minute timer"* (works with Gemini, Claude, ChatGPT, Groq, Colab & Ollama!) |
 | **WhatsApp & Calls** | *"Send a text to Alex telling him I'll be late"* · *"Message Mom saying I reached safely"* · *"Call Alex on WhatsApp"* · *"Check my WhatsApp"* · *"Summarize my WhatsApp groups"* |
 | **Email** | *"What are the important mails I received in the past 24 hours?"* · *"Check my email if I received anything from CodeAstra"* · *"Read the first email"* · *"Send an email to Alex saying..."* |
 | **Briefings & Commitments** | *"Give me my morning briefing"* · *"Prep me for my next meeting"* · *"What am I waiting on?"* · *"Check my commitments"* · *"Draft a follow-up for commitment 1"* |

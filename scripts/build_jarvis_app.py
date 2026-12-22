@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import plistlib
 import shutil
@@ -165,6 +166,41 @@ def build_jarvis_app(
     return output_app
 
 
+def prompt_default_music_app_if_unset(config_path: Path | None = None) -> str:
+    """Interactively ask first-time macOS installers for their default music app if unset."""
+    cfg_path = config_path or (ROOT / "config.json")
+    if not cfg_path.is_file():
+        example = ROOT / "config.example.json"
+        if example.is_file():
+            shutil.copyfile(example, cfg_path)
+        else:
+            return ""
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return ""
+    if str(data.get("default_music_app") or "").strip():
+        return str(data["default_music_app"]).strip()
+    print("\nChoose your default Music App for JARVIS voice playback:")
+    print("  1. Spotify")
+    print("  2. Apple Music")
+    print("  3. YouTube")
+    print("  4. YouTube Music")
+    print("  [Enter] Ask me later (you can change anytime by voice)")
+    try:
+        choice = input("Enter 1-4 or press Enter: ").strip()
+    except EOFError:
+        return ""
+    mapping = {"1": "spotify", "2": "apple_music", "3": "youtube", "4": "youtube_music"}
+    chosen = mapping.get(choice, "")
+    if not chosen:
+        return ""
+    data["default_music_app"] = chosen
+    cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    print(f"Saved default_music_app = {chosen} in {cfg_path.name}")
+    return chosen
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build and install /Applications/JARVIS.app")
     parser.add_argument(
@@ -178,7 +214,15 @@ def main() -> int:
         action="store_true",
         help="Skip LaunchServices lsregister refresh",
     )
+    parser.add_argument(
+        "--no-prompt",
+        action="store_true",
+        help="Skip interactive first-time default music app prompt",
+    )
     args = parser.parse_args()
+
+    if not args.no_prompt and args.output.expanduser().resolve() == DEFAULT_OUTPUT.resolve() and sys.stdin.isatty():
+        prompt_default_music_app_if_unset()
 
     built = build_jarvis_app(
         output_app=args.output,

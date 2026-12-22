@@ -1,5 +1,6 @@
 {
   "boot_brain": "normal",
+  "default_music_app": "",
   "study_paths": [],
   "mail_imap": {
     "enabled": false,

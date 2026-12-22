@@ -48,6 +48,7 @@ import briefings as briefings_mod
 import build as indexer
 import commitments as commitments_mod
 import creator_studio as creator_mod
+import desktop_actions as desktop_mod
 import eventkit_bridge
 import mail_store
 import memory_graph as memory_mod
@@ -7001,6 +7002,67 @@ def execute_undo_last_action() -> tuple[int, dict[str, Any]]:
             "about_notes": False,
         }
 
+    if action_type == "volume_change":
+        prev = payload.get("previous") or {}
+        if "muted" in prev and payload.get("changed_mute"):
+            desktop_mod.set_volume(muted=bool(prev.get("muted", False)))
+        else:
+            desktop_mod.set_volume(level=int(prev.get("volume", 50)))
+        POLICY.mark_undone(entry_id)
+        return HTTPStatus.OK, {
+            "answer": f'Restored your previous system volume ({prev.get("volume", 50)}%), sir.',
+            "undone": True,
+            "undo_id": entry_id,
+            "undone_action_type": "volume_change",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            "mode": "policy · undo",
+            "nodes": [],
+            "about_notes": False,
+        }
+
+    if action_type == "dark_mode_change":
+        prev_dark = bool(payload.get("previous_dark", True))
+        desktop_mod.toggle_dark_mode(enable=prev_dark)
+        POLICY.mark_undone(entry_id)
+        mode_lbl = "Dark Mode" if prev_dark else "Light Mode"
+        return HTTPStatus.OK, {
+            "answer": f"Restored {mode_lbl}, sir.",
+            "undone": True,
+            "undo_id": entry_id,
+            "undone_action_type": "dark_mode_change",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            "mode": "policy · undo",
+            "nodes": [],
+            "about_notes": False,
+        }
+
+    if action_type == "screenshot":
+        shot_path = Path(str(payload.get("path") or ""))
+        trash_dest = ""
+        if shot_path.is_file():
+            try:
+                trash_dest = move_file_to_macos_trash(shot_path)
+            except Exception as exc:
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {
+                    "answer": f"I could not move the screenshot to Trash, sir: {exc}",
+                    "undone": False,
+                    "mode": "policy · undo",
+                    "nodes": [],
+                    "about_notes": False,
+                }
+        POLICY.mark_undone(entry_id)
+        return HTTPStatus.OK, {
+            "answer": f'Moved screenshot "{shot_path.name}" to {trash_dest or "Trash"}, sir.',
+            "undone": True,
+            "undo_id": entry_id,
+            "undone_action_type": "screenshot",
+            "trash_destination": trash_dest,
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            "mode": "policy · undo",
+            "nodes": [],
+            "about_notes": False,
+        }
+
     return HTTPStatus.BAD_REQUEST, {
         "answer": f'I do not know how to reverse action type "{action_type}", sir.',
         "undone": False,
@@ -8131,6 +8193,55 @@ def execute_pending_action() -> tuple[int, dict[str, Any]]:
             "about_notes": False,
         }
 
+    if action_type == "close_app":
+        app_target = str(action.get("app") or "").strip()
+        res_cl = desktop_mod.close_application(app_target)
+        with STATE.lock:
+            PENDING_ACTION = None
+            PENDING_ACTION_META = None
+        if res_cl.get("ok"):
+            POLICY.clear_taint()
+            return HTTPStatus.OK, {
+                "answer": str(res_cl.get("answer") or f"Closed {app_target}, sir."),
+                "executed": True,
+                "mode": "desktop · app",
+                "policy_tier": policy_mod.TIER_3_HARD_STOP,
+                "action": {"type": "close_app", "app": app_target},
+                "nodes": [],
+                "about_notes": False,
+            }
+        return HTTPStatus.INTERNAL_SERVER_ERROR, {
+            "error": str(res_cl.get("error") or f"Could not close {app_target}."),
+            "answer": str(res_cl.get("answer") or f"I could not close {app_target}, sir."),
+            "executed": False,
+            "nodes": [],
+            "about_notes": False,
+        }
+
+    if action_type == "lock_screen":
+        res_lk = desktop_mod.lock_screen()
+        with STATE.lock:
+            PENDING_ACTION = None
+            PENDING_ACTION_META = None
+        if res_lk.get("ok"):
+            POLICY.clear_taint()
+            return HTTPStatus.OK, {
+                "answer": str(res_lk.get("answer") or "Locking your screen now, sir."),
+                "executed": True,
+                "mode": "desktop · system",
+                "policy_tier": policy_mod.TIER_3_HARD_STOP,
+                "action": {"type": "lock_screen"},
+                "nodes": [],
+                "about_notes": False,
+            }
+        return HTTPStatus.INTERNAL_SERVER_ERROR, {
+            "error": "Failed to lock screen.",
+            "answer": "I could not lock the screen right now, sir.",
+            "executed": False,
+            "nodes": [],
+            "about_notes": False,
+        }
+
     return HTTPStatus.BAD_REQUEST, {
         "error": f"Unsupported pending action type: {action_type!r}",
         "executed": False,
@@ -8810,6 +8921,9 @@ def get_colab_gpu_status(check_live: bool = False) -> dict[str, Any]:
         "configured_api_brains": [k for k in API_PROVIDER_PRESETS if isinstance(brains.get(k), dict) and str((brains.get(k) or {}).get("api_key") or "").strip() and not str((brains.get(k) or {}).get("api_key") or "").startswith("PUT-YOUR-")],
         "api_presets": API_PROVIDER_PRESETS,
         "mail_imap_status": get_imap_mail_status(),
+        "default_music_app": get_default_music_app() or "",
+        "music_app_options": desktop_mod.VALID_MUSIC_APPS,
+        "active_timers": desktop_mod.DEFAULT_TIMERS.list_active(),
         "colab_configured": colab_configured,
         "colab_connected": colab_connected,
         "colab_url": colab_url,
@@ -9197,6 +9311,496 @@ def configure_gemini_api(
         make_default=make_default,
         verify=verify,
     )
+
+
+def get_default_music_app() -> str | None:
+    """Read user's preferred default music app from config.json ('spotify' | 'apple_music' | 'youtube' | 'youtube_music')."""
+    cfg = load_config()
+    raw = str(cfg.get("default_music_app") or "").strip()
+    return desktop_mod.normalize_music_app(raw)
+
+
+def set_default_music_app(app_raw: str) -> dict[str, Any]:
+    """Validate and persist the user's default music app into config.json."""
+    app_id = desktop_mod.normalize_music_app(app_raw)
+    if not app_id:
+        return {
+            "ok": False,
+            "error": "Unsupported music app. Choose Spotify, Apple Music, YouTube, or YouTube Music.",
+        }
+    cfg = load_config()
+    prev = desktop_mod.normalize_music_app(str(cfg.get("default_music_app") or ""))
+    cfg["default_music_app"] = app_id
+    save_config(cfg)
+    lbl = desktop_mod.music_app_label(app_id)
+    prev_lbl = desktop_mod.music_app_label(prev) if prev else ""
+    msg = (
+        f"Updated your default music app from {prev_lbl} to {lbl}, sir."
+        if (prev and prev != app_id)
+        else f"Set {lbl} as your default music app, sir."
+    )
+    return {"ok": True, "default_music_app": app_id, "label": lbl, "previous": prev, "message": msg}
+
+
+def call_brain_with_image(
+    entry: dict[str, Any],
+    system_prompt: str,
+    question: str,
+    image_b64: str,
+    mime_type: str = "image/jpeg",
+) -> str:
+    """
+    Send a live screen-vision multimodal prompt (text + inline base64 JPEG) to the active brain:
+      - Gemini Interactions v1 (`{"type": "image", "data": ..., "mime_type": ...}`)
+      - Anthropic Claude (`image` base64 source block)
+      - OpenAI / OpenRouter / Groq / Grok (`image_url` data URI)
+      - Local Ollama (`/api/chat` with `images: [b64]`)
+    """
+    provider = str(entry.get("provider") or "").strip().lower()
+    model = str(entry.get("model") or "").strip()
+    api_key = str(entry.get("api_key") or "").strip()
+    full_system = assemble_system_prompt(entry, system_prompt, [{"role": "user", "content": question}])
+
+    if provider == "gemini":
+        api_ver = str(entry.get("api_version") or "v1").strip().lstrip("/")
+        base_root = str(entry.get("base_url") or "https://generativelanguage.googleapis.com").strip().rstrip("/")
+        url = f"{base_root}/{api_ver}/interactions"
+        payload: dict[str, Any] = {
+            "model": model,
+            "system_instruction": full_system,
+            "input": [
+                {"type": "text", "text": question},
+                {"type": "image", "data": image_b64, "mime_type": mime_type},
+            ],
+            "store": False,
+            "generation_config": {"max_output_tokens": 900},
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+        )
+        with urllib.request.urlopen(req, timeout=float(entry.get("timeout", 60))) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        text = _extract_gemini_interaction_text(body)
+        if text:
+            return text
+        raise RuntimeError("Gemini returned an empty vision response.")
+
+    if provider == "anthropic":
+        client = anthropic.Anthropic(api_key=api_key, timeout=float(entry.get("timeout", 60)))
+        resp = client.messages.create(
+            model=model,
+            max_tokens=1200,
+            system=full_system,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {"type": "base64", "media_type": mime_type, "data": image_b64},
+                        },
+                        {"type": "text", "text": question},
+                    ],
+                }
+            ],
+        )
+        parts = [getattr(b, "text", "") for b in (getattr(resp, "content", None) or []) if getattr(b, "type", "") == "text"]
+        return strip_thinking_tags("\n".join(parts).strip())
+
+    base_url = str(entry.get("base_url") or "").strip().rstrip("/")
+    # Local Ollama or Colab Cloud GPU Ollama native /api/chat supports images=[b64]
+    if _is_ollama_brain_entry(entry, base_url):
+        origin = _ollama_origin_from_url(base_url) or "http://localhost:11434"
+        resolved_model = resolve_preferred_ollama_model(entry) or model
+        payload = {
+            "model": resolved_model,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": full_system},
+                {"role": "user", "content": question, "images": [image_b64]},
+            ],
+        }
+        ollama_headers = {"Content-Type": "application/json"}
+        if api_key and api_key.lower() != "ollama":
+            ollama_headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(
+            f"{origin.rstrip('/')}/api/chat",
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers=ollama_headers,
+        )
+        with urllib.request.urlopen(req, timeout=float(entry.get("timeout", 90))) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        return strip_thinking_tags(str((body.get("message") or {}).get("content") or "").strip())
+
+    # OpenAI-compatible vision (OpenAI / OpenRouter / Grok / Groq vision models)
+    url = f"{base_url}/chat/completions"
+    payload = {
+        "model": model,
+        "max_tokens": 900,
+        "messages": [
+            {"role": "system", "content": full_system},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": question},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{image_b64}"}},
+                ],
+            },
+        ],
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+    )
+    with urllib.request.urlopen(req, timeout=float(entry.get("timeout", 60))) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    msg = ((body.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    return strip_thinking_tags(str(msg).strip())
+
+
+def execute_desktop_tool_action(
+    tool: str,
+    args: dict[str, Any],
+    *,
+    brain_entry: dict[str, Any],
+    question: str = "",
+) -> dict[str, Any]:
+    """
+    Policy-enforced executor for a single cross-platform desktop tool call.
+    Returns {ok, answer, mode, sources, needs_disambiguation?, pending_action?, undo_id?, policy_tier}.
+    """
+    t = str(tool or "").strip().lower()
+    a = args if isinstance(args, dict) else {}
+
+    if t == "set_default_music_app":
+        res = set_default_music_app(str(a.get("app") or ""))
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": res.get("message") or res.get("error") or "",
+            "mode": "desktop · music",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            "default_music_app": res.get("default_music_app"),
+        }
+
+    if t == "play_music":
+        q = str(a.get("query") or "").strip()
+        raw_app = str(a.get("app") or "").strip()
+        explicit = None if raw_app.lower() in ("", "default", "none") else desktop_mod.normalize_music_app(raw_app)
+        chosen_app = explicit or get_default_music_app()
+        if not chosen_app:
+            return {
+                "ok": True,
+                "needs_music_default": True,
+                "query": q,
+                "mode": "desktop · music",
+                "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+                "answer": (
+                    f'Which music app would you like as your default — Spotify, Apple Music, YouTube, or YouTube Music, sir? '
+                    f'Once you pick, I will save it and play "{q}" right away.'
+                ),
+            }
+        res = desktop_mod.play_music(q, chosen_app)
+        srcs = [{"title": f'{res["app_label"]}: {q}', "url": res["url"], "source": res["app_label"], "date": "Now"}] if res.get("url") else []
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "mode": "desktop · music",
+            "sources": srcs,
+            "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+            "music_app": res.get("app"),
+        }
+
+    if t == "media_control":
+        res = desktop_mod.media_control(str(a.get("action") or "pause"))
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "mode": "desktop · music",
+            "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+        }
+
+    if t == "open_browser_tab":
+        res = desktop_mod.open_new_chrome_tab(str(a.get("url") or ""))
+        srcs = [{"title": res["url"], "url": res["url"], "source": "Browser", "date": "Now"}] if res.get("url", "").startswith("http") else []
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "mode": "desktop · browser",
+            "sources": srcs,
+            "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+        }
+
+    if t == "browser_search":
+        res = desktop_mod.browser_search(
+            str(a.get("query") or ""),
+            engine=str(a.get("engine") or "google"),
+            prefer_chrome=bool(a.get("prefer_chrome", True)),
+        )
+        srcs = [{"title": f'{res["engine"].title()}: {res["query"]}', "url": res["url"], "source": res["engine"].title(), "date": "Now"}] if res.get("url") else []
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "mode": "desktop · browser",
+            "sources": srcs,
+            "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+        }
+
+    if t == "open_app":
+        res = desktop_mod.open_application(str(a.get("app") or ""))
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "mode": "desktop · app",
+            "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+        }
+
+    if t == "close_app":
+        target_app = str(a.get("app") or "").strip()
+        return {
+            "ok": True,
+            "stage_tier3": {
+                "pending": {"type": "close_app", "app": target_app},
+                "reply": f'Ready to close {target_app}. Say "confirm" to quit {target_app} (make sure work is saved), or "cancel", sir.',
+            },
+            "mode": "desktop · app",
+            "policy_tier": policy_mod.TIER_3_HARD_STOP,
+        }
+
+    if t == "lock_screen":
+        return {
+            "ok": True,
+            "stage_tier3": {
+                "pending": {"type": "lock_screen"},
+                "reply": 'Ready to lock your screen. Say "confirm" to lock now, or "cancel", sir.',
+            },
+            "mode": "desktop · system",
+            "policy_tier": policy_mod.TIER_3_HARD_STOP,
+        }
+
+    if t == "set_volume":
+        lvl = a.get("level")
+        dlt = a.get("delta")
+        mut = a.get("muted")
+        res = desktop_mod.set_volume(
+            level=int(lvl) if lvl is not None else None,
+            delta=int(dlt) if dlt is not None else None,
+            muted=bool(mut) if mut is not None else None,
+        )
+        uid = None
+        if res.get("ok"):
+            uid = POLICY.log_undoable_action(
+                "volume_change",
+                "System volume change",
+                {"previous": res.get("previous") or {}, "changed_mute": mut is not None},
+            )
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "mode": "desktop · system",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            "undo_id": uid,
+        }
+
+    if t == "toggle_dark_mode":
+        en = a.get("enable")
+        res = desktop_mod.toggle_dark_mode(enable=bool(en) if en is not None else None)
+        uid = None
+        if res.get("ok"):
+            uid = POLICY.log_undoable_action(
+                "dark_mode_change",
+                "Appearance Dark Mode",
+                {"previous_dark": bool(res.get("previous_dark", True))},
+            )
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "mode": "desktop · system",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            "undo_id": uid,
+        }
+
+    if t == "take_screenshot":
+        res = desktop_mod.take_screenshot()
+        uid = None
+        if res.get("ok") and res.get("path"):
+            uid = POLICY.log_undoable_action("screenshot", f"Screenshot {Path(res['path']).name}", {"path": res["path"]})
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "mode": "desktop · system",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            "undo_id": uid,
+        }
+
+    if t == "get_system_stats":
+        res = desktop_mod.get_system_stats()
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "stats": res.get("stats") or {},
+            "mode": "desktop · system",
+            "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+        }
+
+    if t == "set_timer":
+        secs = int(a.get("seconds") or 60)
+        res = desktop_mod.DEFAULT_TIMERS.start_timer(secs, label=str(a.get("label") or ""))
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "mode": "desktop · timer",
+            "active_timers": desktop_mod.DEFAULT_TIMERS.list_active(),
+            "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+        }
+
+    if t == "list_timers":
+        act = desktop_mod.DEFAULT_TIMERS.list_active()
+        if not act:
+            ans = "You have no active timers right now, sir."
+        else:
+            desc = ", ".join(f'{x["label"]} ({x["remaining_display"]} remaining)' for x in act)
+            ans = f"Active timers, sir: {desc}."
+        return {"ok": True, "answer": ans, "active_timers": act, "mode": "desktop · timer", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "cancel_timers":
+        n = desktop_mod.DEFAULT_TIMERS.cancel_all()
+        ans = f"Cancelled {n} active timer(s), sir." if n else "There were no active timers to cancel, sir."
+        return {"ok": True, "answer": ans, "active_timers": [], "mode": "desktop · timer", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "read_clipboard":
+        cb = desktop_mod.read_clipboard()
+        if not cb.get("ok") or cb.get("empty"):
+            return {"ok": False, "answer": "Your clipboard is currently empty, sir.", "mode": "desktop · clipboard", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+        clip_txt = str(cb["text"])
+        POLICY.mark_session_tainted("clipboard", f"{len(clip_txt)} chars from clipboard")
+        user_q = str(a.get("question") or question or "Summarize what is in my clipboard concisely.")
+        try:
+            summary = call_brain(
+                brain_entry,
+                JARVIS_PERSONA + "\nAnswer in 2–4 concise spoken sentences based strictly on the clipboard text provided.",
+                [{"role": "user", "content": f"{user_q}\n\n[Clipboard contents]:\n{clip_txt}"}],
+            )
+        except Exception:
+            summary = f"Your clipboard currently reads: {clip_txt[:220]}"
+        return {"ok": True, "answer": summary, "mode": "desktop · clipboard", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "list_files":
+        res = desktop_mod.list_safe_files(folder=str(a.get("folder") or "Desktop"), query=str(a.get("query") or ""))
+        files = res.get("files") or []
+        if not files:
+            ans = f'I found no matching files in your {res.get("folder", "Desktop")} folder, sir.'
+        else:
+            names = ", ".join(f["name"] for f in files[:8])
+            ans = f'Here are the files in {res.get("folder", "Desktop")}, sir: {names}.'
+        return {"ok": bool(res.get("ok")), "answer": ans, "files": files, "mode": "desktop · files", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "open_file":
+        res = desktop_mod.open_safe_file_or_folder(str(a.get("query") or ""), folder=str(a.get("folder") or ""))
+        return {"ok": bool(res.get("ok")), "answer": str(res.get("answer") or ""), "mode": "desktop · files", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "screen_vision":
+        cap = desktop_mod.capture_screen_jpeg_b64()
+        if not cap.get("ok"):
+            return {
+                "ok": False,
+                "answer": f"I could not capture your screen right now, sir: {cap.get('error', '')}",
+                "mode": "desktop · vision",
+                "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+            }
+        POLICY.mark_session_tainted("screen_vision", "live screen capture")
+        vis_q = str(a.get("question") or question or "Describe what is currently on my screen and highlight anything important.")
+        try:
+            vis_ans = call_brain_with_image(
+                brain_entry,
+                JARVIS_PERSONA + "\nYou are looking at a live screenshot of the user's computer screen. Answer concisely in 2–4 plain spoken sentences.",
+                vis_q,
+                str(cap["data_b64"]),
+                mime_type=str(cap.get("mime_type") or "image/jpeg"),
+            )
+            return {"ok": True, "answer": vis_ans, "mode": "desktop · vision", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+        except Exception as exc:
+            return {
+                "ok": False,
+                "answer": (
+                    f"I captured your screen, sir, but your active model ({brain_entry.get('model')}) could not analyze images: {exc}. "
+                    "Switch to Gemini or another vision-capable brain for live screen understanding."
+                ),
+                "mode": "desktop · vision",
+                "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+            }
+
+    return {"ok": False, "answer": f"Unknown desktop tool: {tool}", "mode": "desktop · system", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+
+def plan_computer_actions_with_llm(question: str, brain_entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Universal LLM tool-calling planner (works identically across Gemini, Claude, OpenAI, Groq,
+    DeepSeek, OpenRouter, Colab GPU, and Local Ollama) so ANY brain can control the computer
+    safely for natural or multi-step requests.
+    """
+    allowed_tools = {
+        "open_browser_tab",
+        "browser_search",
+        "play_music",
+        "set_default_music_app",
+        "media_control",
+        "open_app",
+        "close_app",
+        "set_volume",
+        "toggle_dark_mode",
+        "take_screenshot",
+        "get_system_stats",
+        "set_timer",
+        "list_timers",
+        "cancel_timers",
+        "read_clipboard",
+        "list_files",
+        "open_file",
+        "screen_vision",
+        "lock_screen",
+    }
+
+    def _validate(obj: Any) -> tuple[bool, str]:
+        if not isinstance(obj, dict):
+            return False, "Root must be a JSON object."
+        if not isinstance(obj.get("use_tools"), bool):
+            return False, "Missing boolean 'use_tools'."
+        acts = obj.get("actions")
+        if not isinstance(acts, list):
+            return False, "Missing list 'actions'."
+        for item in acts[:4]:
+            if not isinstance(item, dict) or str(item.get("tool") or "").strip().lower() not in allowed_tools:
+                return False, "Each action must have an allowed 'tool' name."
+            if "args" in item and not isinstance(item["args"], dict):
+                return False, "'args' must be a JSON object."
+        return True, ""
+
+    try:
+        plan = call_brain_structured_json(
+            brain_entry,
+            desktop_mod.UNIVERSAL_TOOL_CATALOG_PROMPT,
+            question,
+            _validate,
+            max_retries=1,
+        )
+    except Exception:
+        return []
+
+    if not isinstance(plan, dict) or not plan.get("use_tools"):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in (plan.get("actions") or [])[:4]:
+        if isinstance(item, dict):
+            t_name = str(item.get("tool") or "").strip().lower()
+            if t_name in allowed_tools:
+                out.append({"tool": t_name, "args": item.get("args") if isinstance(item.get("args"), dict) else {}})
+    return out
 
 
 def call_brain(
@@ -9969,6 +10573,28 @@ class JarvisHandler(BaseHTTPRequestHandler):
         if req_path == "/mail/imap/status":
             self.send_json(HTTPStatus.OK, get_imap_mail_status())
             return
+        if req_path == "/preferences/music":
+            cur_m = get_default_music_app()
+            self.send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "default_music_app": cur_m or "",
+                    "label": desktop_mod.music_app_label(cur_m) if cur_m else "",
+                    "options": desktop_mod.VALID_MUSIC_APPS,
+                },
+            )
+            return
+        if req_path == "/timers/events":
+            self.send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "active": desktop_mod.DEFAULT_TIMERS.list_active(),
+                    "alerts": desktop_mod.DEFAULT_TIMERS.pop_due_alerts(),
+                },
+            )
+            return
         if req_path == "/commitments":
             direction = str((qs.get("direction") or [""])[0]).strip() or None
             if direction not in (None, "owe_them", "waiting_on_them"):
@@ -10105,6 +10731,7 @@ class JarvisHandler(BaseHTTPRequestHandler):
             "/brain/api",
             "/brain/gemini",
             "/brain/switch",
+            "/preferences/music",
             "/mail/imap/configure",
             "/mail/imap/disconnect",
             "/memory/chat-history/clear",
@@ -10170,6 +10797,19 @@ class JarvisHandler(BaseHTTPRequestHandler):
                 return
             res_sw = switch_active_brain(str(sbody.get("brain") or "normal"))
             self.send_json(HTTPStatus.OK if res_sw.get("ok") else HTTPStatus.BAD_REQUEST, res_sw)
+            return
+
+        if parsed.path == "/preferences/music":
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+                mbody = json.loads(self.rfile.read(clen).decode("utf-8")) if clen > 0 else {}
+                if not isinstance(mbody, dict):
+                    raise ValueError("JSON body must be an object.")
+            except Exception as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Malformed JSON: {exc}"})
+                return
+            res_m = set_default_music_app(str(mbody.get("app") or mbody.get("default_music_app") or ""))
+            self.send_json(HTTPStatus.OK if res_m.get("ok") else HTTPStatus.BAD_REQUEST, res_m)
             return
 
         if parsed.path == "/brain/gemini":
@@ -10786,6 +11426,21 @@ class JarvisHandler(BaseHTTPRequestHandler):
                     )
                 elif active_disambig.get("type") == "whatsapp_call":
                     _execute_whatsapp_call_now(resolved)
+                elif active_disambig.get("type") == "choose_default_music_app":
+                    chosen_app_id = str(resolved.get("id") or "")
+                    set_res = set_default_music_app(chosen_app_id)
+                    with STATE.lock:
+                        PENDING_DISAMBIGUATION = None
+                    song_q = str(active_disambig.get("query") or "").strip()
+                    if set_res.get("ok") and song_q:
+                        play_res = desktop_mod.play_music(song_q, chosen_app_id)
+                        srcs = [{"title": f'{play_res["app_label"]}: {song_q}', "url": play_res["url"], "source": play_res["app_label"], "date": "Now"}] if play_res.get("url") else []
+                        _record_and_reply(
+                            f'{set_res["message"]} {play_res["answer"]}',
+                            {"mode": "desktop · music", "sources": srcs, "default_music_app": chosen_app_id},
+                        )
+                    else:
+                        _record_and_reply(str(set_res.get("message") or set_res.get("error") or ""), {"mode": "desktop · music"})
                 elif active_disambig.get("type") == "delete_reminder":
                     _commit_delete_reminder_draft(
                         resolved,
@@ -11794,9 +12449,151 @@ class JarvisHandler(BaseHTTPRequestHandler):
                     f"Deliver the exact number {val_str} clearly in character.]"
                 )
             else:
-                # Deterministic explicit live-search routing (never routed into ./notes/ RAG)
+                def _reply_from_desktop_result(dres: dict[str, Any]) -> None:
+                    global PENDING_ACTION, PENDING_ACTION_META, PENDING_DISAMBIGUATION
+                    if dres.get("needs_music_default"):
+                        opts = [{"id": k, "name": v} for k, v in desktop_mod.VALID_MUSIC_APPS.items()]
+                        with STATE.lock:
+                            PENDING_ACTION = None
+                            PENDING_ACTION_META = None
+                            PENDING_DISAMBIGUATION = {
+                                "type": "choose_default_music_app",
+                                "query": str(dres.get("query") or ""),
+                                "options": opts,
+                            }
+                        _record_and_reply(
+                            str(dres.get("answer") or ""),
+                            {
+                                "mode": "desktop · music",
+                                "disambiguation_options": [o["name"] for o in opts],
+                            },
+                        )
+                        return
+                    if isinstance(dres.get("stage_tier3"), dict):
+                        st3 = dres["stage_tier3"]
+                        _stage_or_execute(st3["pending"], st3["reply"], st3["pending"], execute_now=False)
+                        return
+                    extra_d: dict[str, Any] = {
+                        "mode": str(dres.get("mode") or "desktop · system"),
+                        "sources": list(dres.get("sources") or []),
+                        "policy_tier": dres.get("policy_tier", policy_mod.TIER_1_AUTOPILOT),
+                    }
+                    if dres.get("undo_id"):
+                        extra_d["undo_id"] = dres["undo_id"]
+                    if "active_timers" in dres:
+                        extra_d["active_timers"] = dres["active_timers"]
+                    if dres.get("default_music_app"):
+                        extra_d["default_music_app"] = dres["default_music_app"]
+                    _record_and_reply(str(dres.get("answer") or ""), extra_d)
+
+                # Count whether the user chained 2+ distinct desktop commands in one sentence
+                # (e.g. "open VS Code, play lo-fi on YouTube, set volume to 40%, and start a 25 minute timer")
+                _q_low_multi = question.lower()
+                _multi_signals = sum(
+                    1
+                    for pat in (
+                        r"\b(?:open|launch)\s+(?!google\s+for\b)(?:chrome|vs\s*code|vscode|discord|terminal|notes|calculator|spotify|youtube|github|gmail|notion)\b",
+                        r"\bplay\s+(?!music\b)[a-z0-9]",
+                        r"\b(?:volume|mute|unmute|dark\s+mode|light\s+mode|screenshot)\b",
+                        r"\b(?:timer|pomodoro)\b",
+                    )
+                    if re.search(pat, _q_low_multi)
+                )
+                _looks_multistep_desktop = _multi_signals >= 2 and bool(re.search(r",|\band\b|\bthen\b", _q_low_multi))
+
+                # 1. Deterministic single-action Everyday Desktop Pilot (fast <10ms, zero hijacking of Mail/WhatsApp/Notes/Web)
+                if not _looks_multistep_desktop:
+                    chg_music = desktop_mod.detect_change_music_app_intent(question)
+                    if chg_music is not None:
+                        _reply_from_desktop_result(
+                            execute_desktop_tool_action(
+                                "set_default_music_app",
+                                {"app": chg_music},
+                                brain_entry=brain_entry,
+                                question=question,
+                            )
+                        )
+                        return
+
+                    play_intent = desktop_mod.detect_play_music_intent(question)
+                    if play_intent is not None:
+                        _reply_from_desktop_result(
+                            execute_desktop_tool_action(
+                                "play_music",
+                                {"query": play_intent["query"], "app": play_intent["explicit_app"] or "default"},
+                                brain_entry=brain_entry,
+                                question=question,
+                            )
+                        )
+                        return
+
+                    media_act = desktop_mod.detect_media_control_intent(question)
+                    if media_act is not None:
+                        _reply_from_desktop_result(
+                            execute_desktop_tool_action(
+                                "media_control",
+                                {"action": media_act},
+                                brain_entry=brain_entry,
+                                question=question,
+                            )
+                        )
+                        return
+
+                    browser_intent = desktop_mod.detect_browser_action_intent(question)
+                    if browser_intent is not None:
+                        if browser_intent["kind"] == "browser_search":
+                            _reply_from_desktop_result(
+                                execute_desktop_tool_action(
+                                    "browser_search",
+                                    {
+                                        "query": browser_intent["query"],
+                                        "engine": browser_intent["engine"],
+                                        "prefer_chrome": browser_intent.get("prefer_chrome", True),
+                                    },
+                                    brain_entry=brain_entry,
+                                    question=question,
+                                )
+                            )
+                            return
+                        _reply_from_desktop_result(
+                            execute_desktop_tool_action(
+                                "open_browser_tab",
+                                {"url": browser_intent.get("url", "")},
+                                brain_entry=brain_entry,
+                                question=question,
+                            )
+                        )
+                        return
+
+                    sys_fast = desktop_mod.detect_system_fast_intent(question)
+                    if sys_fast is not None:
+                        tool_nm = str(sys_fast["tool"])
+                        tool_args = {k: v for k, v in sys_fast.items() if k != "tool"}
+                        _reply_from_desktop_result(
+                            execute_desktop_tool_action(
+                                tool_nm,
+                                tool_args,
+                                brain_entry=brain_entry,
+                                question=question,
+                            )
+                        )
+                        return
+
+                    app_intent = desktop_mod.detect_app_intent(question)
+                    if app_intent is not None:
+                        _reply_from_desktop_result(
+                            execute_desktop_tool_action(
+                                app_intent["action"],
+                                {"app": app_intent["app"]},
+                                brain_entry=brain_entry,
+                                question=question,
+                            )
+                        )
+                        return
+
+                # 2. Deterministic explicit live-search routing (never routed into ./notes/ RAG)
                 live_intent = detect_explicit_live_search_intent(question)
-                if live_intent is not None:
+                if live_intent is not None and not _looks_multistep_desktop:
                     intent_kind, intent_arg = live_intent
                     about_notes = False
 
@@ -11821,7 +12618,7 @@ class JarvisHandler(BaseHTTPRequestHandler):
                         else:
                             reply = (
                                 f'I attempted to open Google Search for "{open_res["query"]}", sir, '
-                                f'but macOS reported an error: {open_res["error"]}'
+                                f'but the browser reported an error: {open_res["error"]}'
                             )
                         _record_and_reply(reply, {"mode": web_mode, "sources": web_sources})
                         return
@@ -11901,67 +12698,134 @@ class JarvisHandler(BaseHTTPRequestHandler):
                             return
                         user_turn = _build_grounded_web_turn(web_results, "Live Google search results")
 
-                elif ACTION_REQUEST_RE.search(question):
-                    about_notes = False
-                    user_turn = (
-                        f"{question}\n\n"
-                        "[Receipt check: NO external action was executed and you have NO tools to perform it. "
-                        "Do NOT say 'Done' or 'Sent'. Politely tell the user you cannot perform external actions.]"
-                    )
-                elif (
-                    is_freshness_web_query(question)
-                    and not PRIVATE_PERSONAL_RE.search(question)
-                    and not matches_note_title_or_topic(notes, question)
-                ):
-                    # Real-time freshness query not matching any note title/topic in ./notes/ -> live Google search
-                    about_notes = False
-                    web_mode = "web · google"
-                    clean_fresh_q = normalize_voice_search_query(
-                        question,
-                        mode="google_search",
-                        brain_entry=brain_entry,
-                    )
-                    web_results = fetch_google_search(clean_fresh_q, max_results=5, timeout=8)
-                    web_sources = _format_web_sources(web_results)
-                    if web_results:
-                        user_turn = _build_grounded_web_turn(web_results, "Live Google search results")
-                    else:
-                        user_turn = question
                 else:
-                    about_notes, selected = classify_and_select_notes(
-                        notes,
-                        question,
-                        last_user_question=last_user,
-                        last_about_notes=last_about,
-                        k=TOP_K_NOTES,
+                    # 3. Universal LLM Tool-Calling Agent (gives Gemini / Claude / ChatGPT / Groq / Ollama
+                    #    policy-enforced computer access for multi-step or free-form desktop requests!)
+                    _should_try_llm_tools = (
+                        _looks_multistep_desktop
+                        or (
+                            bool(desktop_mod.COMPUTER_ACTION_HINT_RE.search(question))
+                            and not PRIVATE_PERSONAL_RE.search(question)
+                            and not META_IDENTITY_RE.search(question)
+                            and not matches_note_title_or_topic(notes, question)
+                            and not is_freshness_web_query(question)
+                            and not OPINION_BANTER_RE.search(question)
+                        )
                     )
-                    if selected:
-                        user_turn = question
-                    elif PRIVATE_PERSONAL_RE.search(question):
-                        private_missing = True
-                        about_notes = True
+                    if _should_try_llm_tools:
+                        planned_actions = plan_computer_actions_with_llm(question, brain_entry)
+                        if planned_actions:
+                            step_answers: list[str] = []
+                            combined_sources: list[dict[str, str]] = []
+                            last_mode = "desktop · agent"
+                            staged_t3: dict[str, Any] | None = None
+                            needs_music_pick: dict[str, Any] | None = None
+                            for act in planned_actions:
+                                res_step = execute_desktop_tool_action(
+                                    act["tool"],
+                                    act["args"],
+                                    brain_entry=brain_entry,
+                                    question=question,
+                                )
+                                if res_step.get("needs_music_default"):
+                                    needs_music_pick = res_step
+                                    break
+                                if isinstance(res_step.get("stage_tier3"), dict):
+                                    staged_t3 = res_step["stage_tier3"]
+                                    break
+                                if res_step.get("answer"):
+                                    step_answers.append(str(res_step["answer"]).strip())
+                                combined_sources.extend(list(res_step.get("sources") or []))
+                                if res_step.get("mode"):
+                                    last_mode = str(res_step["mode"])
+                            if needs_music_pick is not None:
+                                prefix = (" ".join(step_answers) + " ") if step_answers else ""
+                                needs_music_pick["answer"] = prefix + str(needs_music_pick.get("answer") or "")
+                                _reply_from_desktop_result(needs_music_pick)
+                                return
+                            if staged_t3 is not None:
+                                prefix = (" ".join(step_answers) + " ") if step_answers else ""
+                                _stage_or_execute(
+                                    staged_t3["pending"],
+                                    prefix + staged_t3["reply"],
+                                    staged_t3["pending"],
+                                    execute_now=False,
+                                )
+                                return
+                            if step_answers:
+                                _record_and_reply(
+                                    " ".join(step_answers),
+                                    {
+                                        "mode": "desktop · agent" if len(planned_actions) > 1 else last_mode,
+                                        "sources": combined_sources[:5],
+                                        "actions_executed": [a["tool"] for a in planned_actions],
+                                        "active_timers": desktop_mod.DEFAULT_TIMERS.list_active(),
+                                    },
+                                )
+                                return
+
+                    if ACTION_REQUEST_RE.search(question):
+                        about_notes = False
                         user_turn = (
                             f"{question}\n\n"
-                            "[Archive check: 0 matching notes found for this private detail. "
-                            "State plainly and briefly with dignity that the notes do not cover this; invent nothing.]"
+                            "[Receipt check: NO external action was executed and you have NO tools to perform it. "
+                            "Do NOT say 'Done' or 'Sent'. Politely tell the user you cannot perform external actions.]"
                         )
-                    else:
-                        # Not matched by ./notes/ -> freshness queries or general keyless web search fallback (nodes: [])
+                    elif (
+                        is_freshness_web_query(question)
+                        and not PRIVATE_PERSONAL_RE.search(question)
+                        and not matches_note_title_or_topic(notes, question)
+                    ):
+                        # Real-time freshness query not matching any note title/topic in ./notes/ -> live Google search
                         about_notes = False
-                        if is_freshness_web_query(question):
-                            clean_fresh_q = normalize_voice_search_query(
-                                question,
-                                mode="google_search",
-                                brain_entry=brain_entry,
-                            )
-                            web_results = fetch_google_search(clean_fresh_q, max_results=5, timeout=8)
-                            if web_results:
-                                web_mode = "web · google"
-                                web_sources = _format_web_sources(web_results)
+                        web_mode = "web · google"
+                        clean_fresh_q = normalize_voice_search_query(
+                            question,
+                            mode="google_search",
+                            brain_entry=brain_entry,
+                        )
+                        web_results = fetch_google_search(clean_fresh_q, max_results=5, timeout=8)
+                        web_sources = _format_web_sources(web_results)
+                        if web_results:
+                            user_turn = _build_grounded_web_turn(web_results, "Live Google search results")
                         else:
-                            should_search_web = not (
-                                META_IDENTITY_RE.search(question) or SKIP_WEB_SEARCH_RE.search(question)
+                            user_turn = question
+                    else:
+                        about_notes, selected = classify_and_select_notes(
+                            notes,
+                            question,
+                            last_user_question=last_user,
+                            last_about_notes=last_about,
+                            k=TOP_K_NOTES,
+                        )
+                        if selected:
+                            user_turn = question
+                        elif PRIVATE_PERSONAL_RE.search(question):
+                            private_missing = True
+                            about_notes = True
+                            user_turn = (
+                                f"{question}\n\n"
+                                "[Archive check: 0 matching notes found for this private detail. "
+                                "State plainly and briefly with dignity that the notes do not cover this; invent nothing.]"
                             )
+                        else:
+                            # Not matched by ./notes/ -> freshness queries or general keyless web search fallback (nodes: [])
+                            about_notes = False
+                            should_search_web = False
+                            if is_freshness_web_query(question):
+                                clean_fresh_q = normalize_voice_search_query(
+                                    question,
+                                    mode="google_search",
+                                    brain_entry=brain_entry,
+                                )
+                                web_results = fetch_google_search(clean_fresh_q, max_results=5, timeout=8)
+                                if web_results:
+                                    web_mode = "web · google"
+                                    web_sources = _format_web_sources(web_results)
+                            else:
+                                should_search_web = not (
+                                    META_IDENTITY_RE.search(question) or SKIP_WEB_SEARCH_RE.search(question)
+                                )
                             if should_search_web:
                                 clean_web_q = normalize_voice_search_query(
                                     question,
@@ -11972,10 +12836,10 @@ class JarvisHandler(BaseHTTPRequestHandler):
                                 if web_results:
                                     web_mode = "web · google"
                                     web_sources = _format_web_sources(web_results)
-                        if web_results:
-                            user_turn = _build_grounded_web_turn(web_results, "Live Google search results")
-                        else:
-                            user_turn = question
+                            if web_results:
+                                user_turn = _build_grounded_web_turn(web_results, "Live Google search results")
+                            else:
+                                user_turn = question
 
         if web_results and web_mode != "web · weather":
             POLICY.mark_session_tainted(

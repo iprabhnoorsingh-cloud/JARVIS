@@ -504,6 +504,12 @@
       color: #fda4af;
     }
 
+    .mode-pill.mode-desktop {
+      background: rgba(14, 165, 233, 0.16);
+      border-color: rgba(56, 189, 248, 0.45);
+      color: #7dd3fc;
+    }
+
     .study-citation-chip {
       background: rgba(30, 20, 52, 0.86);
       border-color: rgba(168, 85, 247, 0.38);
@@ -1318,6 +1324,21 @@
           <button class="mem-btn-danger" id="btn-gpu-disconnect" type="button">Use Local Model</button>
         </div>
         <div class="mem-status-note" id="gpu-action-status"></div>
+      </form>
+
+      <form id="music-app-form" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="mem-section-head"><span>Default Music App (Voice &amp; Playback)</span></div>
+        <div style="display:flex;gap:8px;">
+          <select class="mem-select" id="music-app-select" style="flex:1;">
+            <option value="">Ask me on first play</option>
+            <option value="spotify">Spotify</option>
+            <option value="apple_music">Apple Music</option>
+            <option value="youtube">YouTube</option>
+            <option value="youtube_music">YouTube Music</option>
+          </select>
+          <button class="mem-btn" id="btn-music-save" type="submit">Save Default</button>
+        </div>
+        <div class="mem-status-note" id="music-action-status"></div>
       </form>
 
       <form id="imap-connect-form" style="display:flex;flex-direction:column;gap:8px;">
@@ -2863,6 +2884,7 @@
           answerModePill.classList.toggle('mode-study', cleanMode.toLowerCase().startsWith('study'));
           answerModePill.classList.toggle('mode-memory', cleanMode.toLowerCase().startsWith('memory'));
           answerModePill.classList.toggle('mode-creator', cleanMode.toLowerCase().startsWith('creator'));
+          answerModePill.classList.toggle('mode-desktop', cleanMode.toLowerCase().startsWith('desktop'));
           answerModePill.style.display = cleanMode ? 'inline-block' : 'none';
         }
         answerText.textContent = text;
@@ -3299,6 +3321,13 @@
               citations: Array.isArray(data.citations) ? data.citations : [],
             });
             speak(replyText);
+            if (Array.isArray(data.active_timers)) {
+              updateTimerPolling(data.active_timers);
+            }
+            if (typeof data.default_music_app === 'string') {
+              const selM = document.getElementById('music-app-select');
+              if (selM) selM.value = data.default_music_app;
+            }
             if (IS_MUTED || !('speechSynthesis' in window)) {
               setVoiceStatus(isListening ? 'listening' : 'idle');
             }
@@ -3333,6 +3362,45 @@
         chatInput.value = '';
         dispatchUtterance(question);
       });
+
+      // Lightweight background timer poller (only polls GET /timers/events while 1+ timers are active)
+      let activeTimersCount = 0;
+      let timerPollHandle = null;
+
+      function updateTimerPolling(activeList) {
+        activeTimersCount = Array.isArray(activeList) ? activeList.length : 0;
+        if (activeTimersCount > 0 && !timerPollHandle) {
+          timerPollHandle = setInterval(pollTimerAlerts, 4000);
+        } else if (activeTimersCount === 0 && timerPollHandle) {
+          clearInterval(timerPollHandle);
+          timerPollHandle = null;
+        }
+      }
+
+      async function pollTimerAlerts() {
+        try {
+          const res = await fetch('/timers/events');
+          const data = await res.json();
+          if (!res.ok || !data.ok) return;
+          const alerts = Array.isArray(data.alerts) ? data.alerts : [];
+          updateTimerPolling(data.active || []);
+          if (alerts.length > 0) {
+            const msg = alerts
+              .map(a => a.message || `Time is up for ${a.label || 'your timer'}, sir.`)
+              .join(' ');
+            showAnswer({
+              text: msg,
+              isError: false,
+              brain: 'timer',
+              model: 'alert',
+              mode: 'desktop · timer',
+              nodeIndexes: [],
+              aboutNotes: false,
+            });
+            speak(msg);
+          }
+        } catch (_) {}
+      }
 
       // Keep canvas crisp on window resize
       window.addEventListener('resize', () => {
@@ -3655,7 +3723,7 @@
               });
               savedBar.appendChild(btn);
             };
-            makePill(`Local (${data.local_model || 'ollama'})`, 'normal', data.active_brain === 'normal');
+            makePill(`Local (${data.local_model || 'local'})`, 'normal', data.active_brain === 'normal');
             (Array.isArray(data.configured_api_brains) ? data.configured_api_brains : []).forEach((bid) => {
               makePill(`API: ${String(bid).toUpperCase()}`, bid, data.active_brain === bid);
             });
@@ -3672,6 +3740,21 @@
                     : 'Connect Gmail (App Password) or Outlook IMAP for 24h inbox briefings, search, and drafts.');
             }
             if (imDiscBtn) imDiscBtn.style.display = im.configured ? 'inline-flex' : 'none';
+          }
+          const musicSel = document.getElementById('music-app-select');
+          const musicStatus = document.getElementById('music-action-status');
+          if (musicSel && typeof data.default_music_app === 'string') {
+            musicSel.value = data.default_music_app;
+          }
+          if (musicStatus && !musicStatus.dataset.busy) {
+            const mApp = String(data.default_music_app || '');
+            const mLabel = (data.music_app_options && mApp && data.music_app_options[mApp]) || '';
+            musicStatus.textContent = mLabel
+              ? `Default: ${mLabel} · Say "change music app to ..." or "play X from YouTube" anytime.`
+              : 'Not set yet — JARVIS will ask on first play, or choose a default above.';
+          }
+          if (Array.isArray(data.active_timers)) {
+            updateTimerPolling(data.active_timers);
           }
         } catch (err) {
           if (gpuActionStatus) gpuActionStatus.textContent = `Status error: ${err.message}`;
@@ -3809,6 +3892,41 @@
             refreshGpuStatus(false);
           } catch (err) {
             if (gpuActionStatus) gpuActionStatus.textContent = `Error: ${err.message}`;
+          }
+        });
+      }
+      const musicAppForm = document.getElementById('music-app-form');
+      const musicAppSelect = document.getElementById('music-app-select');
+      const musicActionStatus = document.getElementById('music-action-status');
+      if (musicAppForm && musicAppSelect) {
+        musicAppForm.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const chosen = (musicAppSelect.value || '').trim();
+          if (musicActionStatus) {
+            musicActionStatus.dataset.busy = '1';
+            musicActionStatus.textContent = 'Saving default music app…';
+          }
+          try {
+            const res = await fetch('/preferences/music', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ app: chosen }),
+            });
+            const data = await res.json();
+            if (musicActionStatus) {
+              delete musicActionStatus.dataset.busy;
+              musicActionStatus.textContent = (!res.ok || !data.ok)
+                ? (data.error || 'Failed to save music preference.')
+                : (data.message || 'Default music app updated.');
+            }
+            if (res.ok && data.ok) {
+              refreshGpuStatus(false);
+            }
+          } catch (err) {
+            if (musicActionStatus) {
+              delete musicActionStatus.dataset.busy;
+              musicActionStatus.textContent = `Error: ${err.message}`;
+            }
           }
         });
       }

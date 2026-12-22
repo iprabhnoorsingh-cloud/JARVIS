@@ -6,6 +6,7 @@ OpenAI extra_body merging, and viewer ?mute=1 single-gate invariant.
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import re
@@ -6431,6 +6432,460 @@ class TestCrossPlatformWindowsParity(unittest.TestCase):
         for token in ("#imap-connect-form", "/mail/imap/configure", "imap-provider-select"):
             self.assertIn(token.lstrip("#"), html)
         self.assertEqual(len(re.findall(r"speechSynthesis\.speak\s*\(", html)), 1)
+
+
+class TestDesktopPilotAndUniversalTools(unittest.TestCase):
+    """Tests for cross-platform Everyday Computer Pilot, Music App preference/overrides, Screen Vision & Universal Agent."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.httpd = server.ReusableThreadingHTTPServer(("127.0.0.1", 0), server.JarvisHandler)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def _req(self, method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=data,
+            method=method,
+            headers={"Content-Type": "application/json"} if data is not None else {},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read().decode("utf-8"))
+
+    def setUp(self) -> None:
+        with server.STATE.lock:
+            server.PENDING_ACTION = None
+            server.PENDING_ACTION_META = None
+            server.PENDING_DISAMBIGUATION = None
+
+    def test_music_default_first_play_voice_switch_and_per_command_override(self) -> None:
+        import desktop_actions as desktop_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_p = Path(td) / "config.json"
+            cfg_p.write_text(
+                json.dumps(
+                    {
+                        "boot_brain": "normal",
+                        "default_music_app": "",
+                        "brains": {
+                            "normal": {
+                                "provider": "openai",
+                                "base_url": "http://localhost:11434/v1",
+                                "model": "dolphin3:8b",
+                                "api_key": "ollama",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            play_calls: list[tuple[str, str]] = []
+
+            def fake_play(query: str, app: str) -> dict:
+                play_calls.append((query, app))
+                return {
+                    "ok": True,
+                    "app": app,
+                    "app_label": desktop_mod.music_app_label(app),
+                    "query": query,
+                    "url": f"https://example.com/{app}",
+                    "answer": f'Playing "{query}" on {desktop_mod.music_app_label(app)}, sir.',
+                }
+
+            with mock.patch.object(server, "CONFIG_PATH", cfg_p), \
+                 mock.patch.object(desktop_mod, "play_music", side_effect=fake_play), \
+                 mock.patch.object(desktop_mod, "media_control", return_value={"ok": True, "action": "pause", "answer": "Paused playback, sir."}):
+                # 1. GET /preferences/music starts empty
+                st0, pref0 = self._req("GET", "/preferences/music")
+                self.assertEqual(st0, 200)
+                self.assertEqual(pref0["default_music_app"], "")
+
+                # 2. First-time play asks which music app to make default
+                st1, r1 = self._req("POST", "/chat", {"question": "play Starboy"})
+                self.assertEqual(st1, 200)
+                self.assertEqual(r1["mode"], "desktop · music")
+                self.assertIn("default", r1["answer"].lower())
+                self.assertIn("spotify", r1["answer"].lower())
+                self.assertEqual(play_calls, [])
+
+                # 3. Replying "Spotify" saves default AND immediately plays "Starboy"
+                st2, r2 = self._req("POST", "/chat", {"question": "Spotify"})
+                self.assertEqual(st2, 200)
+                self.assertEqual(r2["mode"], "desktop · music")
+                self.assertEqual(play_calls[-1], ("Starboy", "spotify"))
+                self.assertEqual(json.loads(cfg_p.read_text(encoding="utf-8"))["default_music_app"], "spotify")
+
+                # 4. Per-command explicit override ("from YouTube") does NOT alter saved default!
+                st3, r3 = self._req("POST", "/chat", {"question": "play Blinding Lights from YouTube"})
+                self.assertEqual(st3, 200)
+                self.assertEqual(play_calls[-1], ("Blinding Lights", "youtube"))
+                self.assertEqual(json.loads(cfg_p.read_text(encoding="utf-8"))["default_music_app"], "spotify")
+
+                # Next generic play still uses saved default Spotify
+                st4, _ = self._req("POST", "/chat", {"question": "play Kesariya"})
+                self.assertEqual(st4, 200)
+                self.assertEqual(play_calls[-1], ("Kesariya", "spotify"))
+
+                # 5. Grammar-tolerant voice switching changes saved default cleanly
+                for phrase, expected_app in (
+                    ("change music app from Spotify to Apple Music", "apple_music"),
+                    ("switch my default music player to YouTube Music", "youtube_music"),
+                    ("from now on play songs on Spotify", "spotify"),
+                    ("I want YouTube to be my default music app", "youtube"),
+                ):
+                    st_sw, r_sw = self._req("POST", "/chat", {"question": phrase})
+                    self.assertEqual(st_sw, 200, phrase)
+                    self.assertEqual(r_sw["mode"], "desktop · music")
+                    self.assertEqual(
+                        json.loads(cfg_p.read_text(encoding="utf-8"))["default_music_app"],
+                        expected_app,
+                        f"Failed for phrasing: {phrase}",
+                    )
+
+                # 6. HTTP POST /preferences/music saves preference directly
+                st_p, r_p = self._req("POST", "/preferences/music", {"app": "apple_music"})
+                self.assertEqual(st_p, 200)
+                self.assertEqual(r_p["default_music_app"], "apple_music")
+
+                # 7. Media transport control
+                st_m, r_m = self._req("POST", "/chat", {"question": "pause music"})
+                self.assertEqual(st_m, 200)
+                self.assertEqual(r_m["mode"], "desktop · music")
+                self.assertIn("Paused", r_m["answer"])
+
+    def test_browser_tabs_apps_tier3_confirm_and_non_hijacking(self) -> None:
+        import desktop_actions as desktop_mod
+
+        with mock.patch.object(
+            desktop_mod,
+            "browser_search",
+            return_value={
+                "ok": True,
+                "engine": "google",
+                "query": "Python decorators",
+                "url": "https://www.google.com/search?q=Python+decorators",
+                "answer": 'Opened a new tab searching Google for "Python decorators", sir.',
+            },
+        ) as m_bs, mock.patch.object(
+            desktop_mod,
+            "open_new_chrome_tab",
+            return_value={"ok": True, "url": "https://github.com", "answer": "Opened https://github.com in a new browser tab, sir."},
+        ) as m_tab, mock.patch.object(
+            desktop_mod,
+            "open_application",
+            return_value={"ok": True, "app": "Visual Studio Code", "answer": "Opened Visual Studio Code, sir."},
+        ) as m_open, mock.patch.object(
+            desktop_mod,
+            "close_application",
+            return_value={"ok": True, "app": "Spotify", "answer": "Closed Spotify, sir."},
+        ) as m_close, mock.patch.object(
+            desktop_mod,
+            "lock_screen",
+            return_value={"ok": True, "answer": "Locking your Mac screen now, sir."},
+        ) as m_lock:
+            # 1. New Chrome tab + search
+            st1, r1 = self._req("POST", "/chat", {"question": "open a new chrome tab and search for Python decorators"})
+            self.assertEqual(st1, 200)
+            self.assertEqual(r1["mode"], "desktop · browser")
+            m_bs.assert_called_once()
+
+            # 2. Open named site
+            st2, r2 = self._req("POST", "/chat", {"question": "open github"})
+            self.assertEqual(st2, 200)
+            self.assertEqual(r2["mode"], "desktop · browser")
+            m_tab.assert_called_once()
+
+            # 3. Open app (Tier 1 autopilot)
+            st3, r3 = self._req("POST", "/chat", {"question": "open VS Code"})
+            self.assertEqual(st3, 200)
+            self.assertEqual(r3["mode"], "desktop · app")
+            m_open.assert_called_once()
+
+            # 4. Close app -> Tier 3 confirmation gate!
+            st4, r4 = self._req("POST", "/chat", {"question": "close Spotify"})
+            self.assertEqual(st4, 200)
+            self.assertIsInstance(r4.get("pending_action"), dict)
+            self.assertEqual(r4["pending_action"].get("type"), "close_app")
+            m_close.assert_not_called()
+            st4c, r4c = self._req("POST", "/execute-pending", {})
+            self.assertEqual(st4c, 200)
+            self.assertTrue(r4c.get("executed"))
+            m_close.assert_called_once_with("Spotify")
+
+            # 5. Lock screen -> Tier 3 confirmation gate!
+            st5, r5 = self._req("POST", "/chat", {"question": "lock my screen"})
+            self.assertEqual(st5, 200)
+            self.assertIsInstance(r5.get("pending_action"), dict)
+            self.assertEqual(r5["pending_action"].get("type"), "lock_screen")
+            m_lock.assert_not_called()
+            st5c, r5c = self._req("POST", "/execute-pending", {})
+            self.assertEqual(st5c, 200)
+            self.assertTrue(r5c.get("executed"))
+            m_lock.assert_called_once()
+
+        # 6. Non-hijacking checks: open google for X, weather, mail briefing still route to their original engines
+        with mock.patch.object(
+            server,
+            "open_google_in_browser",
+            return_value={"ok": True, "query": "Python docs", "url": "https://www.google.com/search?q=Python+docs", "error": ""},
+        ):
+            st_g, r_g = self._req("POST", "/chat", {"question": "open google for Python docs"})
+            self.assertEqual(st_g, 200)
+            self.assertEqual(r_g["mode"], "web · google")
+
+        with mock.patch.object(
+            server,
+            "fetch_live_weather",
+            return_value={"city": "Bengaluru", "spoken_summary": "It is 24°C in Bengaluru, sir.", "sources": []},
+        ):
+            st_w, r_w = self._req("POST", "/chat", {"question": "what's the weather in Bangalore"})
+            self.assertEqual(st_w, 200)
+            self.assertEqual(r_w["mode"], "web · weather")
+
+    def test_system_controls_tier2_undo_timers_clipboard_and_safe_files(self) -> None:
+        import desktop_actions as desktop_mod
+        import policy as policy_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            pol = policy_mod.PolicyEngine(Path(td) / "pol.db")
+            tmr_mgr = desktop_mod.TimerManager()
+            shot_file = Path(td) / "JARVIS_Screenshot_test.png"
+            shot_file.write_bytes(b"PNGDATA")
+
+            vol_calls: list[dict] = []
+
+            def fake_set_vol(**kwargs) -> dict:
+                vol_calls.append(dict(kwargs))
+                return {
+                    "ok": True,
+                    "previous": {"volume": 65, "muted": False},
+                    "volume": kwargs.get("level", 65),
+                    "muted": bool(kwargs.get("mute", False)),
+                    "answer": f"Volume set to {kwargs.get('level', 65)}%, sir.",
+                }
+
+            with mock.patch.object(server, "POLICY", pol), \
+                 mock.patch.object(desktop_mod, "DEFAULT_TIMERS", tmr_mgr), \
+                 mock.patch.object(desktop_mod, "set_volume", side_effect=fake_set_vol), \
+                 mock.patch.object(
+                     desktop_mod,
+                     "toggle_dark_mode",
+                     return_value={"ok": True, "previous_dark": False, "dark": True, "answer": "Switched to Dark Mode, sir."},
+                 ) as m_dark, \
+                 mock.patch.object(
+                     desktop_mod,
+                     "take_screenshot",
+                     return_value={"ok": True, "path": str(shot_file), "name": shot_file.name, "answer": "Screenshot saved, sir."},
+                 ), \
+                 mock.patch.object(
+                     server,
+                     "move_file_to_macos_trash",
+                     side_effect=lambda p: (Path(p).unlink() or "/Trash/shot.png"),
+                 ), \
+                 mock.patch.object(
+                     desktop_mod,
+                     "get_system_stats",
+                     return_value={"ok": True, "stats": {"battery_pct": 88}, "answer": "System status, sir: battery is at 88%."},
+                 ), \
+                 mock.patch.object(
+                     desktop_mod,
+                     "read_clipboard",
+                     return_value={"ok": True, "text": "Meeting notes: launch beta Friday at 5 PM.", "empty": False},
+                 ), \
+                 mock.patch.object(server, "call_brain", return_value="Your clipboard contains meeting notes about launching beta Friday at 5 PM, sir."):
+                # 1. Volume change + Tier 2 Undo restores previous volume (65%)
+                st_v, r_v = self._req("POST", "/chat", {"question": "set volume to 40%"})
+                self.assertEqual(st_v, 200)
+                self.assertEqual(r_v["mode"], "desktop · system")
+                self.assertTrue(r_v.get("undo_id"))
+                st_vu, r_vu = self._req("POST", "/chat", {"question": "undo that"})
+                self.assertEqual(st_vu, 200)
+                self.assertIn("65%", r_vu["answer"])
+                self.assertEqual(vol_calls[-1].get("level"), 65)
+
+                # 2. Dark mode + Tier 2 Undo restores previous appearance
+                st_d, _ = self._req("POST", "/chat", {"question": "switch to dark mode"})
+                self.assertEqual(st_d, 200)
+                st_du, r_du = self._req("POST", "/chat", {"question": "undo that"})
+                self.assertEqual(st_du, 200)
+                self.assertIn("Light Mode", r_du["answer"])
+                self.assertGreaterEqual(m_dark.call_count, 2)
+
+                # 3. Screenshot + Tier 2 Undo moves file to Trash/Recycle Bin
+                st_s, _ = self._req("POST", "/chat", {"question": "take a screenshot"})
+                self.assertEqual(st_s, 200)
+                self.assertTrue(shot_file.exists())
+                st_su, r_su = self._req("POST", "/chat", {"question": "undo that"})
+                self.assertEqual(st_su, 200)
+                self.assertFalse(shot_file.exists())
+                self.assertIn("Trash", r_su["answer"])
+
+                # 4. System stats
+                st_st, r_st = self._req("POST", "/chat", {"question": "what's my battery and CPU status?"})
+                self.assertEqual(st_st, 200)
+                self.assertIn("88%", r_st["answer"])
+
+                # 5. Timer start -> GET /timers/events -> cancel
+                st_t, r_t = self._req("POST", "/chat", {"question": "start a 25 minute timer for DSA study"})
+                self.assertEqual(st_t, 200)
+                self.assertEqual(r_t["mode"], "desktop · timer")
+                st_te, r_te = self._req("GET", "/timers/events")
+                self.assertEqual(st_te, 200)
+                self.assertEqual(len(r_te["active"]), 1)
+                self.assertIn("DSA study", r_te["active"][0]["label"])
+                st_tc, r_tc = self._req("POST", "/chat", {"question": "cancel timer"})
+                self.assertEqual(st_tc, 200)
+                self.assertEqual(tmr_mgr.list_active(), [])
+
+                # 6. Clipboard summary
+                st_cb, r_cb = self._req("POST", "/chat", {"question": "summarize my clipboard"})
+                self.assertEqual(st_cb, 200)
+                self.assertEqual(r_cb["mode"], "desktop · clipboard")
+                self.assertIn("beta", r_cb["answer"].lower())
+
+            # 7. Safe scoped file guard blocks credentials & secrets while allowing Desktop/Downloads
+            self.assertFalse(desktop_mod._is_safe_user_path(Path.home() / ".ssh" / "id_rsa"))
+            self.assertFalse(desktop_mod._is_safe_user_path(Path.home() / ".ssh" / "known_hosts"))
+            self.assertFalse(desktop_mod._is_safe_user_path(Path.home() / "Desktop" / "JARVIS" / "config.json"))
+            self.assertFalse(desktop_mod._is_safe_user_path(Path.home() / "Desktop" / "JARVIS" / "contacts.json"))
+            self.assertFalse(desktop_mod._is_safe_user_path(Path.home() / "Desktop" / ".env"))
+            self.assertTrue(desktop_mod._is_safe_user_path(Path.home() / "Desktop" / "lecture_notes.pdf"))
+
+    def test_screen_vision_multimodal_gemini_and_ollama(self) -> None:
+        import desktop_actions as desktop_mod
+
+        fake_b64 = base64.b64encode(b"\xff\xd8\xff\xe0FAKEJPEG").decode("ascii")
+
+        # 1. /chat voice trigger -> captures temp JPEG + invokes call_brain_with_image
+        with mock.patch.object(
+            desktop_mod,
+            "capture_screen_jpeg_b64",
+            return_value={"ok": True, "data_b64": fake_b64, "mime_type": "image/jpeg", "size_kb": 12.0},
+        ), mock.patch.object(
+            server,
+            "call_brain_with_image",
+            return_value="You have VS Code open on server.py with all unit tests passing, sir.",
+        ) as m_vis:
+            st, r = self._req("POST", "/chat", {"question": "what's on my screen right now?"})
+            self.assertEqual(st, 200)
+            self.assertEqual(r["mode"], "desktop · vision")
+            self.assertIn("VS Code", r["answer"])
+            m_vis.assert_called_once()
+
+        # 2. Direct Gemini Interactions v1 & Ollama multimodal payload format verification
+        captured_reqs: list[tuple[str, dict]] = []
+
+        class FakeHTTPResp:
+            def __init__(self, body_dict: dict) -> None:
+                self._raw = json.dumps(body_dict).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=60):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            body = json.loads(req.data.decode("utf-8")) if getattr(req, "data", None) else {}
+            captured_reqs.append((url, body))
+            if "/interactions" in url:
+                return FakeHTTPResp({"outputs": [{"type": "text", "text": "I see a Python terminal with 96 passing tests, sir."}]})
+            return FakeHTTPResp({"message": {"content": "Local Ollama sees VS Code open on your Mac, sir."}})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            gem_ans = server.call_brain_with_image(
+                {"provider": "gemini", "model": "gemini-3.5-flash-lite", "api_key": "AIzaFakeKey123456"},
+                "You are JARVIS.",
+                "Describe this screen.",
+                fake_b64,
+            )
+            oll_ans = server.call_brain_with_image(
+                {"provider": "openai", "base_url": "http://localhost:11434/v1", "model": "gemma4:12b", "api_key": "ollama"},
+                "You are JARVIS.",
+                "Describe this screen.",
+                fake_b64,
+            )
+
+        self.assertIn("96 passing tests", gem_ans)
+        gem_url, gem_payload = captured_reqs[0]
+        self.assertTrue(gem_url.endswith("/v1/interactions"))
+        self.assertEqual(gem_payload.get("store"), False)
+        self.assertEqual(gem_payload["input"][0]["type"], "text")
+        self.assertEqual(gem_payload["input"][1], {"type": "image", "data": fake_b64, "mime_type": "image/jpeg"})
+
+        self.assertIn("Local Ollama", oll_ans)
+        oll_url, oll_payload = captured_reqs[1]
+        self.assertTrue(oll_url.endswith("/api/chat"))
+        self.assertEqual(oll_payload["messages"][-1]["images"], [fake_b64])
+
+    def test_universal_llm_tool_calling_agent_multistep_and_setup_assets(self) -> None:
+        import desktop_actions as desktop_mod
+        import importlib.util
+
+        executed_tools: list[tuple[str, dict]] = []
+
+        def fake_exec(tool_name: str, args: dict, **kwargs) -> dict:
+            executed_tools.append((tool_name, args))
+            return {"ok": True, "mode": "desktop · agent", "answer": f"Done {tool_name}."}
+
+        # Multi-step prompt works identically across ANY brain (Gemini, Claude, ChatGPT, Groq, Local Ollama)
+        fake_plan = [
+            {"tool": "open_app", "args": {"app": "VS Code"}},
+            {"tool": "play_music", "args": {"query": "lo-fi beats", "app": "youtube"}},
+            {"tool": "set_volume", "args": {"level": 35}},
+            {"tool": "start_timer", "args": {"seconds": 1500, "label": "focus"}},
+        ]
+        with mock.patch.object(server, "plan_computer_actions_with_llm", return_value=fake_plan) as m_plan, \
+             mock.patch.object(server, "execute_desktop_tool_action", side_effect=fake_exec):
+            st, r = self._req(
+                "POST",
+                "/chat",
+                {"question": "open VS Code, play lo-fi beats on YouTube, set volume to 35%, and start a 25 minute timer"},
+            )
+        self.assertEqual(st, 200)
+        self.assertEqual(r["mode"], "desktop · agent")
+        self.assertEqual(r["actions_executed"], ["open_app", "play_music", "set_volume", "start_timer"])
+        self.assertEqual(len(executed_tools), 4)
+        m_plan.assert_called_once()
+
+        # Verify HUD assets & single speechSynthesis.speak( gate
+        root = Path(__file__).resolve().parent
+        html = (root / "viewer" / "index.html").read_text(encoding="utf-8")
+        for tok in ("music-app-form", "music-app-select", "/preferences/music", "/timers/events", "mode-desktop"):
+            self.assertIn(tok, html)
+        self.assertEqual(len(re.findall(r"speechSynthesis\.speak\s*\(", html)), 1)
+
+        # Verify first-time default music app prompt exists in Windows setup & macOS builder
+        setup_bat = (root / "setup_windows.bat").read_text(encoding="utf-8")
+        self.assertIn("default_music_app", setup_bat)
+        self.assertIn("Choose your default Music App", setup_bat)
+
+        spec = importlib.util.spec_from_file_location("build_jarvis_app_mod", root / "scripts" / "build_jarvis_app.py")
+        build_app_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build_app_mod)
+        with tempfile.TemporaryDirectory() as td:
+            cfg_tmp = Path(td) / "config.json"
+            cfg_tmp.write_text(json.dumps({"boot_brain": "normal", "default_music_app": ""}), encoding="utf-8")
+            with mock.patch("builtins.input", return_value="2"):
+                picked = build_app_mod.prompt_default_music_app_if_unset(cfg_tmp)
+            self.assertEqual(picked, "apple_music")
+            self.assertEqual(json.loads(cfg_tmp.read_text(encoding="utf-8"))["default_music_app"], "apple_music")
 
 
 if __name__ == "__main__":

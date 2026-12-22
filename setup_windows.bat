@@ -71,6 +71,28 @@ if not exist "contacts.json" if exist "contacts.example.json" copy /y "contacts.
 if not exist "aliases.json" if exist "aliases.example.json" copy /y "aliases.example.json" "aliases.json" >nul
 if not exist "profile.md" if exist "profile.example.md" copy /y "profile.example.md" "profile.md" >nul
 
+REM Ask first-time Default Music App preference (flat goto labels - cmd.exe safe)
+".venv\Scripts\python.exe" -c "import json, pathlib, sys; p = pathlib.Path('config.json'); d = json.loads(p.read_text(encoding='utf-8')) if p.exists() else {}; sys.exit(0 if d.get('default_music_app') else 1)" >nul 2>&1
+if not errorlevel 1 goto :after_music_pref
+echo.
+echo Choose your default Music App for voice playback:
+echo   1. Spotify
+echo   2. Apple Music
+echo   3. YouTube
+echo   4. YouTube Music
+echo   [Enter] Ask me later
+set "MUSIC_CHOICE="
+set /p "MUSIC_CHOICE=Enter 1-4 or press Enter: "
+set "MUSIC_APP_VAL="
+if "%MUSIC_CHOICE%"=="1" set "MUSIC_APP_VAL=spotify"
+if "%MUSIC_CHOICE%"=="2" set "MUSIC_APP_VAL=apple_music"
+if "%MUSIC_CHOICE%"=="3" set "MUSIC_APP_VAL=youtube"
+if "%MUSIC_CHOICE%"=="4" set "MUSIC_APP_VAL=youtube_music"
+if "%MUSIC_APP_VAL%"=="" goto :after_music_pref
+".venv\Scripts\python.exe" -c "import json, pathlib, sys; p = pathlib.Path('config.json'); d = json.loads(p.read_text(encoding='utf-8')) if p.exists() else {}; d['default_music_app'] = sys.argv[1]; p.write_text(json.dumps(d, indent=2) + '\n', encoding='utf-8')" "%MUSIC_APP_VAL%"
+echo [OK] Saved default music app: %MUSIC_APP_VAL%
+:after_music_pref
+
 REM 5. Build initial 3D Knowledge Galaxy index
 echo [5/6] Building 3D Knowledge Galaxy graph...
 ".venv\Scripts\python.exe" build.py

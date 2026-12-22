@@ -204,7 +204,7 @@ def check_no_keys_under_viewer() -> tuple[bool, str]:
             for entry in (cfg.get("brains") or {}).values():
                 if isinstance(entry, dict):
                     key = str(entry.get("api_key") or "").strip()
-                    if len(key) >= 6:
+                    if len(key) >= 6 and key.lower() != "ollama":
                         secrets.append(key)
         except Exception:
             pass
