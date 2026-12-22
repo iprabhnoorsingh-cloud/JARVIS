@@ -1,0 +1,3783 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>J.A.R.V.I.S — 3D Knowledge Galaxy</title>
+  <style>
+    :root {
+      --bg: #020308;
+      --panel-bg: rgba(7, 11, 22, 0.84);
+      --panel-border: rgba(125, 175, 255, 0.18);
+      --panel-border-strong: rgba(56, 189, 248, 0.42);
+      --text-main: #eef4ff;
+      --text-muted: #93a4c3;
+      --text-dim: #64748b;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.16);
+      --warn: #fbbf24;
+      --warn-bg: rgba(251, 191, 36, 0.11);
+      --warn-border: rgba(251, 191, 36, 0.35);
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(ellipse at 50% 45%, #070d1f 0%, #020308 65%, #000000 100%);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    #galaxy {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      cursor: grab;
+    }
+
+    #galaxy:active {
+      cursor: grabbing;
+    }
+
+    /* Top-left HUD header & legend */
+    .hud-top-left {
+      position: fixed;
+      top: 20px;
+      left: 22px;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      pointer-events: none;
+      max-width: calc(100vw - 260px);
+    }
+
+    .brand-block {
+      pointer-events: auto;
+      display: inline-flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.24em;
+      color: #f8fafc;
+      text-shadow: 0 0 18px rgba(56, 189, 248, 0.45);
+    }
+
+    .brand-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 12px var(--accent), 0 0 24px rgba(56, 189, 248, 0.7);
+      animation: pulse-dot 2.8s ease-in-out infinite;
+    }
+
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.55; transform: scale(0.84); }
+    }
+
+    .brand-meta {
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      letter-spacing: 0.04em;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      pointer-events: auto;
+    }
+
+    .legend-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(8, 13, 27, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      color: var(--text-muted);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .legend-pill:hover {
+      color: var(--text-main);
+      border-color: rgba(148, 197, 255, 0.35);
+      background: rgba(15, 23, 42, 0.85);
+    }
+
+    .legend-pill.active {
+      color: #ffffff;
+      border-color: var(--pill-color, var(--accent));
+      background: rgba(15, 23, 42, 0.92);
+      box-shadow: 0 0 14px color-mix(in srgb, var(--pill-color, #38bdf8) 32%, transparent);
+    }
+
+    .legend-swatch {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    /* Top-right controls */
+    .hud-top-right {
+      position: fixed;
+      top: 20px;
+      right: 22px;
+      z-index: 20;
+      display: flex;
+      gap: 8px;
+    }
+
+    .hud-btn {
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(8, 13, 27, 0.76);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .hud-btn:hover {
+      color: var(--text-main);
+      border-color: var(--panel-border-strong);
+      background: rgba(14, 24, 46, 0.88);
+    }
+
+    .hud-btn.active {
+      color: var(--accent);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+
+    /* Right side inspector panel */
+    .side-panel {
+      position: fixed;
+      top: 66px;
+      right: 22px;
+      bottom: 102px;
+      width: 370px;
+      max-width: calc(100vw - 44px);
+      z-index: 25;
+      display: flex;
+      flex-direction: column;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 16px;
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      transform: translateX(calc(100% + 40px));
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.26s ease;
+      overflow: hidden;
+    }
+
+    .side-panel.open {
+      transform: translateX(0);
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .panel-header {
+      padding: 18px 18px 14px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .panel-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .panel-badges {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .group-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .node-id-badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    .icon-close {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 18px;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.15s ease;
+    }
+
+    .icon-close:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: #ffffff;
+    }
+
+    .panel-title {
+      font-size: 19px;
+      font-weight: 650;
+      line-height: 1.28;
+      color: #f8fafc;
+      letter-spacing: -0.01em;
+      user-select: text;
+    }
+
+    .panel-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      user-select: text;
+    }
+
+    .panel-body::-webkit-scrollbar {
+      width: 6px;
+    }
+    .panel-body::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.22);
+      border-radius: 3px;
+    }
+
+    .section-label {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+      margin-bottom: 8px;
+    }
+
+    .panel-excerpt {
+      font-size: 13.5px;
+      line-height: 1.65;
+      color: #d6e2f5;
+      white-space: pre-wrap;
+    }
+
+    .neighbors-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .neighbor-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      color: #cbd5e1;
+      font-size: 11.5px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      max-width: 100%;
+    }
+
+    .neighbor-chip:hover {
+      color: #ffffff;
+      border-color: rgba(56, 189, 248, 0.55);
+      background: rgba(30, 41, 59, 0.92);
+      transform: translateY(-1px);
+    }
+
+    .neighbor-chip span.chip-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Bottom chat HUD */
+    .chat-dock {
+      position: fixed;
+      left: 50%;
+      bottom: 22px;
+      transform: translateX(-50%);
+      width: min(700px, calc(100vw - 36px));
+      z-index: 30;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      pointer-events: none;
+      transition: left 0.34s cubic-bezier(0.22, 1, 0.36, 1), width 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @media (min-width: 960px) {
+      body.panel-open .chat-dock {
+        left: calc((100vw - 414px) / 2);
+        width: min(680px, calc(100vw - 456px));
+      }
+    }
+
+    body.answer-open .hover-hint {
+      opacity: 0;
+    }
+
+    .answer-card {
+      pointer-events: auto;
+      background: rgba(6, 10, 22, 0.88);
+      border: 1px solid var(--panel-border-strong);
+      border-radius: 16px;
+      padding: 14px 16px;
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      box-shadow: 0 20px 54px rgba(0, 0, 0, 0.7), 0 0 28px rgba(56, 189, 248, 0.08);
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      animation: rise-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+      user-select: text;
+    }
+
+    .answer-card.visible {
+      display: flex;
+    }
+
+    .answer-card.is-error {
+      border-color: var(--warn-border);
+      background: rgba(20, 14, 8, 0.9);
+      box-shadow: 0 20px 54px rgba(0, 0, 0, 0.7), 0 0 24px rgba(251, 191, 36, 0.09);
+    }
+
+    @keyframes rise-in {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .answer-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .answer-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--accent);
+      letter-spacing: 0.06em;
+    }
+
+    .answer-card.is-error .answer-meta {
+      color: var(--warn);
+    }
+
+    .model-pill {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.24);
+      color: #bae6fd;
+      font-size: 10.5px;
+    }
+
+    .mode-pill {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(52, 211, 153, 0.12);
+      border: 1px solid rgba(52, 211, 153, 0.32);
+      color: #a7f3d0;
+      font-size: 10.5px;
+      letter-spacing: 0.04em;
+    }
+
+    .mode-pill.mode-mail {
+      background: rgba(251, 191, 36, 0.13);
+      border-color: rgba(251, 191, 36, 0.36);
+      color: #fde68a;
+    }
+
+    .mode-pill.mode-whatsapp {
+      background: rgba(34, 197, 94, 0.14);
+      border-color: rgba(34, 197, 94, 0.38);
+      color: #86efac;
+    }
+
+    .mode-pill.mode-policy {
+      background: rgba(244, 63, 94, 0.16);
+      border-color: rgba(244, 63, 94, 0.42);
+      color: #fda4af;
+    }
+
+    .mode-pill.mode-doctor {
+      background: rgba(56, 189, 248, 0.14);
+      border-color: rgba(56, 189, 248, 0.38);
+      color: #7dd3fc;
+    }
+
+    .mode-pill.mode-briefing {
+      background: rgba(129, 140, 248, 0.16);
+      border-color: rgba(129, 140, 248, 0.42);
+      color: #c7d2fe;
+    }
+
+    .mode-pill.mode-commitments {
+      background: rgba(245, 158, 11, 0.15);
+      border-color: rgba(245, 158, 11, 0.4);
+      color: #fcd34d;
+    }
+
+    .mode-pill.mode-study {
+      background: rgba(168, 85, 247, 0.17);
+      border-color: rgba(168, 85, 247, 0.45);
+      color: #d8b4fe;
+    }
+
+    .mode-pill.mode-memory {
+      background: rgba(20, 184, 166, 0.16);
+      border-color: rgba(20, 184, 166, 0.42);
+      color: #5eead4;
+    }
+
+    .mode-pill.mode-creator {
+      background: rgba(244, 63, 94, 0.16);
+      border-color: rgba(251, 113, 133, 0.42);
+      color: #fda4af;
+    }
+
+    .study-citation-chip {
+      background: rgba(30, 20, 52, 0.86);
+      border-color: rgba(168, 85, 247, 0.38);
+      color: #e9d5ff;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+    }
+
+    .study-citation-chip:hover {
+      border-color: #c084fc;
+      background: rgba(59, 30, 96, 0.92);
+    }
+
+    .study-citation-preview {
+      width: 100%;
+      margin-top: 4px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(168, 85, 247, 0.34);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #e2e8f0;
+      line-height: 1.45;
+    }
+
+    .memory-drawer {
+      position: fixed;
+      top: 66px;
+      right: 18px;
+      bottom: 18px;
+      width: min(410px, calc(100vw - 36px));
+      z-index: 40;
+      display: flex;
+      flex-direction: column;
+      background: rgba(8, 14, 28, 0.94);
+      border: 1px solid rgba(56, 189, 248, 0.32);
+      border-radius: 16px;
+      backdrop-filter: blur(18px);
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.6);
+      transform: translateX(calc(100% + 28px));
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 0.22s ease, opacity 0.2s ease;
+      overflow: hidden;
+    }
+
+    .memory-drawer.open {
+      transform: translateX(0);
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .memory-drawer-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 16px 12px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    }
+
+    .memory-drawer-title {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      color: #5eead4;
+      text-transform: uppercase;
+    }
+
+    .hud-btn.gpu-online {
+      border-color: rgba(52, 211, 153, 0.55);
+      color: #6ee7b7;
+      box-shadow: 0 0 14px rgba(16, 185, 129, 0.24);
+    }
+
+    .gpu-status-banner {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+      color: #cbd5e1;
+    }
+
+    .gpu-status-banner.online {
+      border-color: rgba(52, 211, 153, 0.48);
+      background: rgba(6, 78, 59, 0.22);
+      color: #a7f3d0;
+    }
+
+    .gpu-help-box {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px dashed rgba(56, 189, 248, 0.28);
+      font-size: 12px;
+      line-height: 1.55;
+      color: #94a3b8;
+    }
+
+    .gpu-help-box code {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: #7dd3fc;
+      word-break: break-all;
+    }
+
+    .memory-drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .mem-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      letter-spacing: 0.06em;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+
+    .mem-textarea, .mem-input, .mem-select {
+      width: 100%;
+      box-sizing: border-box;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: rgba(15, 23, 42, 0.85);
+      color: #f1f5f9;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      padding: 7px 9px;
+      outline: none;
+    }
+
+    .mem-textarea {
+      min-height: 104px;
+      resize: vertical;
+      line-height: 1.45;
+    }
+
+    .mem-row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+
+    .mem-btn {
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid rgba(20, 184, 166, 0.45);
+      background: rgba(20, 184, 166, 0.18);
+      color: #99f6e4;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .mem-btn:hover {
+      background: rgba(20, 184, 166, 0.3);
+      color: #ffffff;
+    }
+
+    .mem-btn-danger {
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(244, 63, 94, 0.42);
+      background: rgba(244, 63, 94, 0.14);
+      color: #fda4af;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      cursor: pointer;
+    }
+
+    .mem-btn-danger:hover {
+      background: rgba(244, 63, 94, 0.28);
+      color: #ffffff;
+    }
+
+    .mem-fact-card {
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .mem-fact-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+    }
+
+    .mem-scope-badge {
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.34);
+      color: #7dd3fc;
+      text-transform: uppercase;
+    }
+
+    .mem-fact-text {
+      font-size: 12.5px;
+      color: #e2e8f0;
+      line-height: 1.45;
+    }
+
+    .mem-fact-meta {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      color: var(--text-dim);
+    }
+
+    .mem-status-note {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #a7f3d0;
+      margin-top: 4px;
+    }
+
+    .sources-status-strip {
+      margin-top: 2px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.8);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      line-height: 1.45;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .sources-status-strip.has-unchecked {
+      border-color: rgba(251, 191, 36, 0.48);
+      background: rgba(34, 24, 12, 0.82);
+    }
+
+    .sources-checked-line {
+      color: #a7f3d0;
+    }
+
+    .sources-not-checked-line {
+      color: #fde68a;
+      font-weight: 600;
+    }
+
+    .raw-params-card {
+      margin-top: 2px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(251, 191, 36, 0.34);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.45;
+      color: #e2e8f0;
+    }
+
+    .raw-params-card.taint-active {
+      border-color: rgba(244, 63, 94, 0.55);
+      background: rgba(30, 15, 28, 0.88);
+    }
+
+    .raw-params-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 10px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #fde68a;
+    }
+
+    .raw-params-taint-badge {
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(244, 63, 94, 0.22);
+      border: 1px solid rgba(244, 63, 94, 0.52);
+      color: #fda4af;
+      font-size: 9.5px;
+      letter-spacing: 0.05em;
+    }
+
+    .raw-params-grid {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 3px 10px;
+      word-break: break-word;
+    }
+
+    .raw-params-key {
+      color: var(--text-dim);
+      text-transform: uppercase;
+      font-size: 10px;
+    }
+
+    .raw-params-val {
+      color: #f8fafc;
+    }
+
+    .answer-card.is-error .model-pill {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: #fde68a;
+    }
+
+    .answer-text {
+      font-size: 14px;
+      line-height: 1.6;
+      color: #edf4ff;
+    }
+
+    .answer-card.is-error .answer-text {
+      color: #fef3c7;
+    }
+
+    .answer-sources {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding-top: 2px;
+    }
+
+    .sources-label {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-dim);
+      margin-right: 2px;
+    }
+
+    .source-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      color: #cbd5e1;
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+
+    .source-chip:hover {
+      color: #ffffff;
+      border-color: var(--accent);
+      background: rgba(30, 41, 59, 0.95);
+    }
+
+    .web-source-chip {
+      text-decoration: none;
+      max-width: 240px;
+      background: rgba(12, 22, 38, 0.78);
+      border-color: rgba(56, 189, 248, 0.22);
+      color: #bae6fd;
+    }
+
+    .web-source-chip:hover {
+      color: #f0f9ff;
+      border-color: rgba(52, 211, 153, 0.65);
+      background: rgba(15, 32, 54, 0.94);
+    }
+
+    .web-source-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .web-source-arrow {
+      font-size: 10px;
+      opacity: 0.72;
+      flex-shrink: 0;
+    }
+
+    .chat-form {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 8px 7px 10px;
+      border-radius: 999px;
+      background: rgba(7, 11, 23, 0.86);
+      border: 1px solid rgba(148, 197, 255, 0.22);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .chat-form:focus-within {
+      border-color: rgba(56, 189, 248, 0.58);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.72), 0 0 26px rgba(56, 189, 248, 0.16);
+    }
+
+    .chat-form.is-listening {
+      border-color: rgba(56, 189, 248, 0.65);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.72), 0 0 28px rgba(56, 189, 248, 0.22);
+    }
+
+    /* Voice status line */
+    .voice-status-bar {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(7, 11, 23, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      min-height: 30px;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+
+    .voice-status-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .voice-status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #475569;
+      flex-shrink: 0;
+      transition: background 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .voice-status-state {
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #94a3b8;
+      flex-shrink: 0;
+    }
+
+    .voice-status-detail {
+      color: #cbd5e1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .voice-status-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .voice-status-bar[data-state="listening"] {
+      border-color: rgba(56, 189, 248, 0.36);
+    }
+    .voice-status-bar[data-state="listening"] .voice-status-dot {
+      background: #38bdf8;
+      box-shadow: 0 0 10px #38bdf8;
+      animation: pulse-dot 1.4s ease-in-out infinite;
+    }
+    .voice-status-bar[data-state="listening"] .voice-status-state {
+      color: #38bdf8;
+    }
+
+    .voice-status-bar[data-state="heard"] {
+      border-color: rgba(45, 212, 191, 0.45);
+    }
+    .voice-status-bar[data-state="heard"] .voice-status-dot {
+      background: #2dd4bf;
+      box-shadow: 0 0 10px #2dd4bf;
+      animation: pulse-dot 0.9s ease-in-out infinite;
+    }
+    .voice-status-bar[data-state="heard"] .voice-status-state {
+      color: #2dd4bf;
+    }
+
+    .voice-status-bar[data-state="thinking"] {
+      border-color: rgba(251, 191, 36, 0.42);
+    }
+    .voice-status-bar[data-state="thinking"] .voice-status-dot {
+      background: #fbbf24;
+      box-shadow: 0 0 10px #fbbf24;
+      animation: pulse-dot 1.0s ease-in-out infinite;
+    }
+    .voice-status-bar[data-state="thinking"] .voice-status-state {
+      color: #fbbf24;
+    }
+
+    .voice-status-bar[data-state="speaking"] {
+      border-color: rgba(167, 139, 250, 0.5);
+    }
+    .voice-status-bar[data-state="speaking"] .voice-status-dot {
+      background: #a78bfa;
+      box-shadow: 0 0 12px #a78bfa;
+      animation: pulse-dot 0.75s ease-in-out infinite;
+    }
+    .voice-status-bar[data-state="speaking"] .voice-status-state {
+      color: #c4b5fd;
+    }
+
+    .muted-badge {
+      display: none;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: #fde68a;
+      font-size: 10px;
+      letter-spacing: 0.05em;
+    }
+    .muted-badge.visible {
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .voice-stop-chip {
+      display: none;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(244, 63, 94, 0.16);
+      border: 1px solid rgba(251, 113, 133, 0.45);
+      color: #fecdd3;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .voice-stop-chip.visible {
+      display: inline-flex;
+      align-items: center;
+    }
+    .voice-stop-chip:hover {
+      background: rgba(244, 63, 94, 0.32);
+      color: #ffffff;
+    }
+
+    /* Mic & Hands-Free buttons */
+    .mic-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: rgba(15, 23, 42, 0.8);
+      color: #cbd5e1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: all 0.18s ease;
+    }
+
+    .mic-btn:hover:not(:disabled) {
+      color: #ffffff;
+      border-color: rgba(56, 189, 248, 0.55);
+      background: rgba(30, 41, 59, 0.92);
+    }
+
+    .mic-btn.active {
+      color: #ffffff;
+      border-color: rgba(56, 189, 248, 0.85);
+      background: radial-gradient(circle, rgba(14, 165, 233, 0.55), rgba(14, 165, 233, 0.22));
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.48);
+      animation: mic-glow 1.6s ease-in-out infinite;
+    }
+
+    .mic-btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    @keyframes mic-glow {
+      0%, 100% { box-shadow: 0 0 12px rgba(56, 189, 248, 0.42); }
+      50% { box-shadow: 0 0 24px rgba(56, 189, 248, 0.78); }
+    }
+
+    .handsfree-btn {
+      padding: 7px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      background: rgba(15, 23, 42, 0.72);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.03em;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: all 0.18s ease;
+    }
+
+    .handsfree-btn:hover:not(:disabled) {
+      color: var(--text-main);
+      border-color: rgba(148, 197, 255, 0.4);
+    }
+
+    .handsfree-btn.active {
+      color: #a7f3d0;
+      border-color: rgba(52, 211, 153, 0.58);
+      background: rgba(16, 185, 129, 0.16);
+      box-shadow: 0 0 16px rgba(52, 211, 153, 0.24);
+    }
+
+    .handsfree-btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .chat-input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: #f8fafc;
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.4;
+      min-width: 0;
+    }
+
+    .chat-input::placeholder {
+      color: #6b7d9e;
+    }
+
+    .chat-submit {
+      padding: 9px 20px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.5);
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.34), rgba(56, 189, 248, 0.18));
+      color: #e0f2fe;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      white-space: nowrap;
+    }
+
+    .chat-submit:hover:not(:disabled) {
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.55), rgba(56, 189, 248, 0.3));
+      color: #ffffff;
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.35);
+    }
+
+    .chat-submit:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+
+    /* Hover tooltip */
+    .hover-hint {
+      position: fixed;
+      bottom: 84px;
+      left: 22px;
+      z-index: 15;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-dim);
+      pointer-events: none;
+    }
+
+    @media (max-width: 959px) {
+      .side-panel {
+        bottom: 132px;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .side-panel {
+        width: calc(100vw - 28px);
+        right: 14px;
+        top: 60px;
+        bottom: 132px;
+      }
+      .hover-hint {
+        display: none;
+      }
+    }
+  </style>
+
+  <!-- Exact pinned CDN versions (no npm, no build step, no framework) -->
+  <script src="https://unpkg.com/three@0.149.0/build/three.min.js"></script>
+  <script src="https://unpkg.com/3d-force-graph@1.73.4/dist/3d-force-graph.min.js"></script>
+  <script src="./graph-data.js"></script>
+</head>
+<body>
+  <div id="galaxy"></div>
+
+  <header class="hud-top-left">
+    <div class="brand-block">
+      <div class="brand-title">
+        <span class="brand-dot"></span>
+        <span>J.A.R.V.I.S</span>
+      </div>
+      <div class="brand-meta" id="graph-stats">Loading galaxy...</div>
+    </div>
+    <div class="legend" id="group-legend"></div>
+  </header>
+
+  <div class="hud-top-right">
+    <button class="hud-btn" id="btn-studio" type="button" title="YouTube Shorts & Reels Creator Studio">STUDIO</button>
+    <button class="hud-btn" id="btn-gpu" type="button" title="Connect Google Colab Cloud GPU model">GPU: LOCAL</button>
+    <button class="hud-btn" id="btn-memory" type="button" title="Inspect and edit bi-temporal memory">MEMORY</button>
+    <button class="hud-btn active" id="btn-orbit" type="button" title="Toggle idle galaxy rotation">ORBIT: ON</button>
+    <button class="hud-btn" id="btn-reset" type="button" title="Reset camera and highlights">RESET VIEW</button>
+  </div>
+
+  <aside class="memory-drawer" id="studio-drawer" aria-hidden="true" aria-label="Creator Studio">
+    <div class="memory-drawer-header">
+      <span class="memory-drawer-title">CREATOR STUDIO · SHORTS &amp; REELS</span>
+      <button class="icon-close" id="btn-close-studio" type="button" aria-label="Close Creator Studio">&times;</button>
+    </div>
+    <div class="memory-drawer-body">
+      <div class="gpu-status-banner" id="studio-status-banner">Loading Studio status…</div>
+
+      <form id="studio-script-form" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="mem-section-head"><span>New Reel / Short Script (Free AI)</span></div>
+        <input class="mem-input" id="studio-topic-input" type="text" placeholder="Topic (e.g. 3 coding habits that save 10 hrs/wk)" required />
+        <div style="display:flex;gap:8px;">
+          <button class="mem-btn" id="btn-studio-script" type="submit" style="flex:1;">Generate Script</button>
+          <button class="mem-btn" id="btn-studio-ideas" type="button">5 Ideas</button>
+        </div>
+        <div class="mem-status-note" id="studio-action-status"></div>
+      </form>
+
+      <div>
+        <div class="mem-section-head">
+          <span>YouTube Data API (Free)</span>
+          <button class="mem-btn" id="btn-studio-yt-auth" type="button" style="padding:3px 8px;font-size:10px;">Connect YouTube</button>
+        </div>
+        <div class="gpu-help-box" id="studio-yt-box" style="margin-top:6px;">
+          Checking YouTube OAuth &amp; ffmpeg readiness…
+        </div>
+      </div>
+
+      <div>
+        <div class="mem-section-head">
+          <span>Content Pipeline</span>
+          <span id="studio-projects-count">0 reels</span>
+        </div>
+        <div id="studio-projects-list" style="display:flex;flex-direction:column;gap:8px;margin-top:6px;"></div>
+      </div>
+    </div>
+  </aside>
+
+  <aside class="memory-drawer" id="gpu-drawer" aria-hidden="true" aria-label="Cloud GPU Brain">
+    <div class="memory-drawer-header">
+      <span class="memory-drawer-title">CLOUD GPU BRAIN · COLAB OLLAMA</span>
+      <button class="icon-close" id="btn-close-gpu" type="button" aria-label="Close Cloud GPU panel">&times;</button>
+    </div>
+    <div class="memory-drawer-body">
+      <div class="gpu-status-banner" id="gpu-status-banner">Checking active model…</div>
+
+      <form id="gpu-connect-form" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="mem-section-head"><span>1-Click Connect from Google Colab</span></div>
+        <textarea class="mem-textarea" id="gpu-connect-input" style="min-height:68px;" placeholder="Paste jarvis-gpu://https://....trycloudflare.com|token|gemma4:26b from Colab Cell 3"></textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="mem-btn" id="btn-gpu-connect" type="submit" style="flex:1;">Connect Cloud GPU</button>
+          <button class="mem-btn-danger" id="btn-gpu-disconnect" type="button">Use Local Mac</button>
+        </div>
+        <div class="mem-status-note" id="gpu-action-status"></div>
+      </form>
+
+      <div class="gpu-help-box">
+        <div style="color:#e2e8f0;font-weight:600;margin-bottom:6px;">How to start your Google AI Pro GPU:</div>
+        1. Upload <code id="gpu-notebook-path">scripts/jarvis_colab_gpu.ipynb</code> to <strong>colab.research.google.com</strong>.<br>
+        2. Choose <strong>Runtime → Change runtime type → T4</strong> (<code>gemma4:12b</code>, ~4–5 hrs/day all month) or <strong>L4</strong> (<code>gemma4:26b</code>, ~1.5–2 hrs/day all month) with <strong>Standard RAM</strong>.<br>
+        3. Click <strong>Run all</strong>, copy the <code>jarvis-gpu://...</code> line from Cell 3, and paste it above. Auto-shuts down after 20 min idle to protect your monthly units.<br><br>
+        If you close Colab later, JARVIS automatically falls back to your local Mac model with zero errors.
+      </div>
+    </div>
+  </aside>
+
+  <aside class="memory-drawer" id="memory-drawer" aria-hidden="true" aria-label="Memory Inspector">
+    <div class="memory-drawer-header">
+      <span class="memory-drawer-title">MEMORY INSPECTOR · BI-TEMPORAL</span>
+      <button class="icon-close" id="btn-close-memory" type="button" aria-label="Close Memory Inspector">&times;</button>
+    </div>
+    <div class="memory-drawer-body">
+      <div>
+        <div class="mem-section-head">
+          <span>Layer 1 · profile.md</span>
+          <span id="mem-profile-tokens">0 / 800 tokens</span>
+        </div>
+        <textarea class="mem-textarea" id="mem-profile-input" placeholder="Core preferences and user facts (<800 tokens)..."></textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
+          <span class="mem-status-note" id="mem-profile-status"></span>
+          <button class="mem-btn" id="btn-save-profile" type="button">Save Profile</button>
+        </div>
+      </div>
+
+      <form id="mem-add-form">
+        <div class="mem-section-head"><span>Add Fact (Supersede-Safe)</span></div>
+        <div class="mem-row-2">
+          <input class="mem-input" id="mem-entity" type="text" placeholder="Entity (e.g. user, JARVIS)" />
+          <input class="mem-input" id="mem-attribute" type="text" placeholder="Attribute (e.g. coffee)" />
+        </div>
+        <div class="mem-row-2">
+          <select class="mem-select" id="mem-scope">
+            <option value="personal">personal</option>
+            <option value="college">college</option>
+            <option value="projects">projects</option>
+            <option value="general" selected>general</option>
+          </select>
+          <button class="mem-btn" type="submit">Add Fact</button>
+        </div>
+        <input class="mem-input" id="mem-fact-input" type="text" placeholder="Fact statement..." required />
+        <div class="mem-status-note" id="mem-add-status"></div>
+      </form>
+
+      <div id="mem-contradictions" style="display:none;"></div>
+
+      <div>
+        <div class="mem-section-head">
+          <span>Layer 2 · Active Facts</span>
+          <span id="mem-facts-count">0 active</span>
+        </div>
+        <div id="mem-facts-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    </div>
+  </aside>
+
+  <aside class="side-panel" id="side-panel" aria-hidden="true">
+    <div class="panel-header">
+      <div class="panel-top-row">
+        <div class="panel-badges">
+          <span class="group-badge" id="panel-group"></span>
+          <span class="node-id-badge" id="panel-node-id"></span>
+        </div>
+        <button class="icon-close" id="btn-close-panel" type="button" aria-label="Close panel">&times;</button>
+      </div>
+      <h2 class="panel-title" id="panel-title"></h2>
+    </div>
+    <div class="panel-body">
+      <div>
+        <div class="section-label">Excerpt</div>
+        <div class="panel-excerpt" id="panel-excerpt"></div>
+      </div>
+      <div>
+        <div class="section-label" id="neighbors-heading">Connected Notes</div>
+        <div class="neighbors-list" id="panel-neighbors"></div>
+      </div>
+    </div>
+  </aside>
+
+  <div class="hover-hint" id="hover-hint">Click any star to inspect · Drag to orbit · Scroll to zoom</div>
+
+  <section class="chat-dock" aria-label="Ask JARVIS">
+    <div class="answer-card" id="answer-card" role="status" aria-live="polite">
+      <div class="answer-header">
+        <div class="answer-meta">
+          <span id="answer-status-label">J.A.R.V.I.S</span>
+          <span class="model-pill" id="answer-model-pill"></span>
+          <span class="mode-pill" id="answer-mode-pill" style="display:none;"></span>
+        </div>
+        <button class="icon-close" id="btn-close-answer" type="button" aria-label="Dismiss answer">&times;</button>
+      </div>
+      <div class="answer-text" id="answer-text"></div>
+      <div class="raw-params-card" id="answer-raw-params" style="display:none;"></div>
+      <div class="sources-status-strip" id="answer-sources-status" style="display:none;"></div>
+      <div class="answer-sources" id="answer-sources"></div>
+    </div>
+
+    <div class="voice-status-bar" id="voice-status-bar" data-state="idle" aria-live="polite">
+      <div class="voice-status-left">
+        <span class="voice-status-dot"></span>
+        <span class="voice-status-state" id="voice-status-state">IDLE</span>
+        <span class="voice-status-detail" id="voice-status-detail">Click mic to speak, or enable Hands-Free</span>
+      </div>
+      <div class="voice-status-right">
+        <span class="muted-badge" id="muted-badge" title="Tab muted via ?mute=1">MUTED</span>
+        <button class="voice-stop-chip" id="btn-voice-stop" type="button" title="Stop speaking">STOP</button>
+      </div>
+    </div>
+
+    <form class="chat-form" id="chat-form" autocomplete="off">
+      <button class="mic-btn" id="btn-mic" type="button" title="Click to speak to JARVIS" aria-label="Speak to JARVIS">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+          <line x1="12" y1="19" x2="12" y2="22"></line>
+        </svg>
+      </button>
+      <input
+        class="chat-input"
+        id="chat-input"
+        type="text"
+        placeholder="Ask JARVIS anything about your notes..."
+        aria-label="Ask JARVIS"
+      />
+      <button class="handsfree-btn" id="btn-handsfree" type="button" title="Hands-free wake word mode (say 'Jarvis' or 'Hey Jarvis')" aria-pressed="false">
+        Hands-Free: OFF
+      </button>
+      <button class="chat-submit" id="chat-submit" type="submit">Ask</button>
+    </form>
+  </section>
+
+  <script>
+    (function () {
+      // Wait window (ms) after the last speech chunk before dispatching the combined sentence.
+      const FINISH_MS = 900;
+      const IS_MUTED = new URLSearchParams(window.location.search).get('mute') === '1';
+      const WAKE_WORD_RE = /^\s*(?:hey[\s,]+)?jarvis\b[\s,.:;-]*(.*)$/i;
+
+      if (typeof GRAPH === 'undefined' || !GRAPH || !Array.isArray(GRAPH.nodes)) {
+        document.getElementById('graph-stats').textContent = 'Missing graph-data.js — run python3 build.py first.';
+        return;
+      }
+
+      // Luminous space-themed color palette per folder group
+      const NAMED_GROUP_COLORS = {
+        clients:    '#38bdf8', // electric cyan
+        operations: '#fbbf24', // solar amber
+        products:   '#fb7185', // nebula coral
+        finance:    '#34d399', // emerald pulse
+        team:       '#a78bfa', // violet nova
+        strategy:   '#60a5fa', // cobalt starlight
+        captures:   '#f0abfc', // newborn starlight orchid
+      };
+
+      const FALLBACK_PALETTE = [
+        '#38bdf8', '#fbbf24', '#fb7185', '#34d399',
+        '#a78bfa', '#f472b6', '#2dd4bf', '#fb923c',
+        '#818cf8', '#a3e635', '#22d3ee', '#e879f9'
+      ];
+
+      const groupColorMap = new Map();
+      const uniqueGroups = Array.from(new Set(GRAPH.nodes.map(n => n.group || 'notes'))).sort();
+      uniqueGroups.forEach((group, idx) => {
+        const key = String(group).toLowerCase();
+        groupColorMap.set(group, NAMED_GROUP_COLORS[key] || FALLBACK_PALETTE[idx % FALLBACK_PALETTE.length]);
+      });
+
+      function getGroupColor(group) {
+        return groupColorMap.get(group) || '#38bdf8';
+      }
+
+      // Build numeric adjacency lookup before ForceGraph mutates link.source/target into objects
+      const neighborsById = new Map();
+      const degreeById = new Map();
+      GRAPH.nodes.forEach(n => {
+        neighborsById.set(n.id, new Set());
+        degreeById.set(n.id, 0);
+      });
+
+      function endpointId(ep) {
+        return (typeof ep === 'object' && ep !== null) ? ep.id : ep;
+      }
+
+      GRAPH.links.forEach(l => {
+        const s = endpointId(l.source);
+        const t = endpointId(l.target);
+        if (neighborsById.has(s) && neighborsById.has(t)) {
+          neighborsById.get(s).add(t);
+          neighborsById.get(t).add(s);
+          degreeById.set(s, degreeById.get(s) + 1);
+          degreeById.set(t, degreeById.get(t) + 1);
+        }
+      });
+
+      // Stats HUD & interactive group legend (real indexed note count read from GRAPH, never hardcoded)
+      function updateGraphStats() {
+        const indexedNoteCount = GRAPH.nodes.length;
+        const indexedLinkCount = GRAPH.links.length;
+        document.getElementById('graph-stats').textContent =
+          `KNOWLEDGE GALAXY · ${indexedNoteCount} ${indexedNoteCount === 1 ? 'NOTE' : 'NOTES'} INDEXED · ${indexedLinkCount} LINKS`;
+      }
+      updateGraphStats();
+
+      const legendEl = document.getElementById('group-legend');
+      let activeGroupFilter = null;
+
+      function ensureGroupInLegend(group) {
+        const label = group || 'notes';
+        if (!groupColorMap.has(label)) {
+          const key = String(label).toLowerCase();
+          const color = NAMED_GROUP_COLORS[key] || FALLBACK_PALETTE[groupColorMap.size % FALLBACK_PALETTE.length];
+          groupColorMap.set(label, color);
+        }
+        if (legendEl.querySelector(`.legend-pill[data-group="${CSS.escape(label)}"]`)) {
+          return;
+        }
+        const color = getGroupColor(label);
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'legend-pill';
+        pill.style.setProperty('--pill-color', color);
+        pill.dataset.group = label;
+        pill.innerHTML = `<span class="legend-swatch" style="background:${color};box-shadow:0 0 8px ${color};"></span><span>${escapeHtml(label)}</span>`;
+        pill.addEventListener('click', () => {
+          if (activeGroupFilter === label) {
+            activeGroupFilter = null;
+          } else {
+            activeGroupFilter = label;
+            selectedNode = null;
+            citedNodeIds.clear();
+            closeSidePanel();
+          }
+          updateLegendState();
+          refreshHighlightVisuals();
+        });
+        legendEl.appendChild(pill);
+      }
+
+      uniqueGroups.forEach(group => ensureGroupInLegend(group));
+
+      function updateLegendState() {
+        legendEl.querySelectorAll('.legend-pill').forEach(el => {
+          el.classList.toggle('active', el.dataset.group === activeGroupFilter);
+        });
+      }
+
+      // Procedural canvas textures for luminous glow halos and crisp floating labels
+      const glowTextureCache = new Map();
+      function getGlowTexture(hexColor) {
+        if (glowTextureCache.has(hexColor)) return glowTextureCache.get(hexColor);
+        const size = 128;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        const c = new THREE.Color(hexColor);
+        const r = Math.round(c.r * 255);
+        const g = Math.round(c.g * 255);
+        const b = Math.round(c.b * 255);
+
+        const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+        grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+        grad.addColorStop(0.18, `rgba(${r}, ${g}, ${b}, 0.92)`);
+        grad.addColorStop(0.42, `rgba(${r}, ${g}, ${b}, 0.36)`);
+        grad.addColorStop(0.72, `rgba(${r}, ${g}, ${b}, 0.09)`);
+        grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, size, size);
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.needsUpdate = true;
+        glowTextureCache.set(hexColor, tex);
+        return tex;
+      }
+
+      function createStarTexture() {
+        const size = 64;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+        grad.addColorStop(0.0, 'rgba(255, 255, 255, 1)');
+        grad.addColorStop(0.35, 'rgba(220, 238, 255, 0.75)');
+        grad.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, size, size);
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.needsUpdate = true;
+        return tex;
+      }
+
+      function createLabelSprite(text, hexColor) {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        const fontSize = 30;
+        const font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+        ctx.font = font;
+        const metrics = ctx.measureText(text);
+        const padX = 18;
+        const padY = 12;
+        canvas.width = Math.min(1024, Math.ceil(metrics.width + padX * 2));
+        canvas.height = fontSize + padY * 2;
+
+        ctx.font = font;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.shadowColor = hexColor;
+        ctx.shadowBlur = 12;
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.minFilter = THREE.LinearFilter;
+        tex.needsUpdate = true;
+
+        const mat = new THREE.SpriteMaterial({
+          map: tex,
+          transparent: true,
+          opacity: 0.68,
+          depthWrite: false,
+        });
+        const sprite = new THREE.Sprite(mat);
+        const aspect = canvas.width / canvas.height;
+        const height = 5.4;
+        sprite.scale.set(height * aspect, height, 1);
+        return { sprite, mat };
+      }
+
+      // Track live Three.js visual materials per node for instant zero-flicker highlight transitions
+      const nodeVisuals = new Map();
+      const sphereGeoCache = new THREE.SphereGeometry(1, 20, 20);
+
+      let selectedNode = null;
+      let hoveredNode = null;
+      let pulsingNodeId = null;
+      const highlightedNodes = new Set();
+      const highlightedLinks = new Set();
+      const citedNodeIds = new Set();
+
+      // Initialize 3D Force Graph
+      const container = document.getElementById('galaxy');
+      const Graph = ForceGraph3D({ antialias: true, alpha: false })(container)
+        .backgroundColor('#020308')
+        .showNavInfo(false)
+        .graphData(GRAPH)
+        .nodeLabel(node => `${node.label} (${node.group})`)
+        .nodeThreeObject(node => {
+          const colorHex = getGroupColor(node.group);
+          const deg = degreeById.get(node.id) || 1;
+          const baseRadius = 2.6 + Math.min(deg, 16) * 0.16;
+
+          const group = new THREE.Group();
+
+          // Luminous inner star core (bright core tinted toward white)
+          const coreColor = new THREE.Color(colorHex).lerp(new THREE.Color('#ffffff'), 0.35);
+          const coreMat = new THREE.MeshBasicMaterial({
+            color: coreColor,
+            transparent: true,
+            opacity: 0.96,
+          });
+          const coreMesh = new THREE.Mesh(sphereGeoCache, coreMat);
+          coreMesh.scale.setScalar(baseRadius);
+          group.add(coreMesh);
+
+          // Additive radiant halo sprite
+          const haloMat = new THREE.SpriteMaterial({
+            map: getGlowTexture(colorHex),
+            transparent: true,
+            opacity: 0.86,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          });
+          const haloSprite = new THREE.Sprite(haloMat);
+          const baseHalo = baseRadius * 7.2;
+          haloSprite.scale.set(baseHalo, baseHalo, 1);
+          group.add(haloSprite);
+
+          // Floating title label underneath orb
+          const { sprite: labelSprite, mat: labelMat } = createLabelSprite(node.label, colorHex);
+          labelSprite.position.set(0, -(baseRadius + 5.0), 0);
+          group.add(labelSprite);
+
+          nodeVisuals.set(node.id, {
+            baseRadius,
+            baseHalo,
+            coreMesh,
+            coreMat,
+            haloSprite,
+            haloMat,
+            labelSprite,
+            labelMat,
+            colorHex,
+          });
+          return group;
+        })
+        .linkColor(link => {
+          if (hasActiveHighlight()) {
+            if (highlightedLinks.has(link)) {
+              const anchorColor = selectedNode
+                ? getGroupColor(selectedNode.group)
+                : '#38bdf8';
+              return hexToRgba(anchorColor, 0.78);
+            }
+            return 'rgba(100, 116, 139, 0.045)';
+          }
+          return 'rgba(130, 175, 255, 0.15)';
+        })
+        .linkWidth(link => (hasActiveHighlight() && highlightedLinks.has(link) ? 1.5 : 0.45))
+        .linkOpacity(0.85)
+        .linkDirectionalParticles(link => (hasActiveHighlight() && highlightedLinks.has(link) ? 3 : 0))
+        .linkDirectionalParticleWidth(1.9)
+        .linkDirectionalParticleSpeed(0.0065)
+        .linkDirectionalParticleColor(link => {
+          const anchor = selectedNode ? getGroupColor(selectedNode.group) : '#38bdf8';
+          return anchor;
+        })
+        .onNodeHover(node => {
+          hoveredNode = node || null;
+          container.style.cursor = node ? 'pointer' : 'grab';
+          refreshNodeMaterialsOnly();
+        })
+        .onNodeClick(node => {
+          if (!node) return;
+          activeGroupFilter = null;
+          citedNodeIds.clear();
+          updateLegendState();
+          focusNode(node);
+        })
+        .onBackgroundClick(() => {
+          if (selectedNode || activeGroupFilter || citedNodeIds.size > 0) {
+            clearSelection(false);
+          }
+        });
+
+      // Spread nodes nicely into a spacious cinematic 3D galaxy
+      Graph.d3Force('charge').strength(-260);
+      Graph.d3Force('link').distance(88);
+
+      // Set comfortable initial camera vantage point
+      const INITIAL_DISTANCE = 360;
+      Graph.cameraPosition({ x: 0, y: 70, z: INITIAL_DISTANCE });
+
+      // Add multi-layered 3D deep-space starfield to the Three.js scene
+      const scene = Graph.scene();
+      const starTexture = createStarTexture();
+
+      function buildStarLayer(count, minRadius, maxRadius, pointSize, opacity) {
+        const positions = new Float32Array(count * 3);
+        const colors = new Float32Array(count * 3);
+        const starPalette = [
+          new THREE.Color('#ffffff'),
+          new THREE.Color('#dbeafe'),
+          new THREE.Color('#bae6fd'),
+          new THREE.Color('#fef3c7'),
+          new THREE.Color('#e0e7ff'),
+        ];
+
+        for (let i = 0; i < count; i++) {
+          const u = Math.random();
+          const v = Math.random();
+          const theta = 2 * Math.PI * u;
+          const phi = Math.acos(2 * v - 1);
+          const r = minRadius + Math.random() * (maxRadius - minRadius);
+
+          positions[i * 3]     = r * Math.sin(phi) * Math.cos(theta);
+          positions[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta);
+          positions[i * 3 + 2] = r * Math.cos(phi);
+
+          const tint = starPalette[Math.floor(Math.random() * starPalette.length)];
+          const brightness = 0.55 + Math.random() * 0.45;
+          colors[i * 3]     = tint.r * brightness;
+          colors[i * 3 + 1] = tint.g * brightness;
+          colors[i * 3 + 2] = tint.b * brightness;
+        }
+
+        const geom = new THREE.BufferGeometry();
+        geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        const mat = new THREE.PointsMaterial({
+          size: pointSize,
+          map: starTexture,
+          vertexColors: true,
+          transparent: true,
+          opacity,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          sizeAttenuation: true,
+        });
+        return new THREE.Points(geom, mat);
+      }
+
+      const nearStars = buildStarLayer(2200, 620, 1500, 4.6, 0.88);
+      const deepStars = buildStarLayer(1400, 1500, 2600, 7.5, 0.52);
+      scene.add(nearStars);
+      scene.add(deepStars);
+
+      // Slow cinematic idle orbit rotation
+      let orbitEnabled = true;
+      let userInteracting = false;
+      let idleAngle = 0;
+      let idleRadius = INITIAL_DISTANCE;
+      let idleY = 70;
+      let cameraFlyingUntil = 0;
+
+      const btnOrbit = document.getElementById('btn-orbit');
+      const btnReset = document.getElementById('btn-reset');
+
+      function syncOrbitFromCamera() {
+        const cam = Graph.camera();
+        if (!cam) return;
+        idleRadius = Math.hypot(cam.position.x, cam.position.z) || INITIAL_DISTANCE;
+        idleAngle = Math.atan2(cam.position.x, cam.position.z);
+        idleY = cam.position.y;
+      }
+
+      // Pause orbit whenever the user grabs or zooms the scene
+      container.addEventListener('pointerdown', () => {
+        userInteracting = true;
+      });
+      window.addEventListener('pointerup', () => {
+        if (userInteracting) {
+          userInteracting = false;
+          syncOrbitFromCamera();
+        }
+      });
+      container.addEventListener('wheel', () => {
+        syncOrbitFromCamera();
+      }, { passive: true });
+
+      btnOrbit.addEventListener('click', () => {
+        orbitEnabled = !orbitEnabled;
+        if (orbitEnabled) syncOrbitFromCamera();
+        btnOrbit.textContent = orbitEnabled ? 'ORBIT: ON' : 'ORBIT: OFF';
+        btnOrbit.classList.toggle('active', orbitEnabled);
+      });
+
+      btnReset.addEventListener('click', () => {
+        clearSelection(true);
+      });
+
+      function animateIdle() {
+        requestAnimationFrame(animateIdle);
+        // Ultra-subtle background starfield drift
+        nearStars.rotation.y += 0.00014;
+        deepStars.rotation.y -= 0.00007;
+
+        const now = performance.now();
+        if (orbitEnabled && !userInteracting && !selectedNode && now > cameraFlyingUntil) {
+          idleAngle += 0.0014;
+          const x = idleRadius * Math.sin(idleAngle);
+          const z = idleRadius * Math.cos(idleAngle);
+          Graph.cameraPosition({ x, y: idleY, z });
+        }
+      }
+      requestAnimationFrame(animateIdle);
+
+      // Highlighting logic
+      function hasActiveHighlight() {
+        return Boolean(selectedNode || activeGroupFilter || citedNodeIds.size > 0);
+      }
+
+      function recomputeHighlightSets() {
+        highlightedNodes.clear();
+        highlightedLinks.clear();
+
+        if (selectedNode) {
+          highlightedNodes.add(selectedNode.id);
+          const nbrs = neighborsById.get(selectedNode.id) || new Set();
+          nbrs.forEach(id => highlightedNodes.add(id));
+          citedNodeIds.forEach(id => highlightedNodes.add(id));
+          GRAPH.links.forEach(link => {
+            const s = endpointId(link.source);
+            const t = endpointId(link.target);
+            if (
+              s === selectedNode.id ||
+              t === selectedNode.id ||
+              (citedNodeIds.has(s) && citedNodeIds.has(t))
+            ) {
+              highlightedLinks.add(link);
+            }
+          });
+        } else if (citedNodeIds.size > 0) {
+          citedNodeIds.forEach(id => highlightedNodes.add(id));
+          GRAPH.links.forEach(link => {
+            const s = endpointId(link.source);
+            const t = endpointId(link.target);
+            if (citedNodeIds.has(s) && citedNodeIds.has(t)) {
+              highlightedLinks.add(link);
+            }
+          });
+        } else if (activeGroupFilter) {
+          GRAPH.nodes.forEach(n => {
+            if (n.group === activeGroupFilter) highlightedNodes.add(n.id);
+          });
+          GRAPH.links.forEach(link => {
+            const s = endpointId(link.source);
+            const t = endpointId(link.target);
+            if (highlightedNodes.has(s) && highlightedNodes.has(t)) {
+              highlightedLinks.add(link);
+            }
+          });
+        }
+      }
+
+      function refreshNodeMaterialsOnly() {
+        const filtering = hasActiveHighlight();
+        nodeVisuals.forEach((v, id) => {
+          if (pulsingNodeId === id) return;
+          const isSelected = selectedNode && selectedNode.id === id;
+          const isCited = citedNodeIds.has(id);
+          const isHovered = hoveredNode && hoveredNode.id === id;
+          const isHighlighted = !filtering || highlightedNodes.has(id);
+
+          if (isSelected || isCited) {
+            v.coreMat.opacity = 1.0;
+            v.coreMesh.scale.setScalar(v.baseRadius * 1.48);
+            v.haloMat.opacity = 1.0;
+            v.haloSprite.scale.set(v.baseHalo * 1.65, v.baseHalo * 1.65, 1);
+            v.labelMat.opacity = 1.0;
+          } else if (isHovered) {
+            v.coreMat.opacity = 1.0;
+            v.coreMesh.scale.setScalar(v.baseRadius * 1.3);
+            v.haloMat.opacity = 0.98;
+            v.haloSprite.scale.set(v.baseHalo * 1.35, v.baseHalo * 1.35, 1);
+            v.labelMat.opacity = 1.0;
+          } else if (isHighlighted) {
+            v.coreMat.opacity = filtering ? 0.98 : 0.94;
+            v.coreMesh.scale.setScalar(filtering ? v.baseRadius * 1.16 : v.baseRadius);
+            v.haloMat.opacity = filtering ? 0.94 : 0.82;
+            v.haloSprite.scale.set(
+              filtering ? v.baseHalo * 1.22 : v.baseHalo,
+              filtering ? v.baseHalo * 1.22 : v.baseHalo,
+              1
+            );
+            v.labelMat.opacity = filtering ? 0.95 : 0.66;
+          } else {
+            v.coreMat.opacity = 0.16;
+            v.coreMesh.scale.setScalar(v.baseRadius * 0.78);
+            v.haloMat.opacity = 0.10;
+            v.haloSprite.scale.set(v.baseHalo * 0.65, v.baseHalo * 0.65, 1);
+            v.labelMat.opacity = 0.08;
+          }
+        });
+      }
+
+      function refreshHighlightVisuals() {
+        recomputeHighlightSets();
+        refreshNodeMaterialsOnly();
+        // Trigger ForceGraph link accessor updates
+        Graph
+          .linkColor(Graph.linkColor())
+          .linkWidth(Graph.linkWidth())
+          .linkDirectionalParticles(Graph.linkDirectionalParticles())
+          .linkDirectionalParticleColor(Graph.linkDirectionalParticleColor());
+      }
+
+      function focusNode(node) {
+        selectedNode = node;
+        refreshHighlightVisuals();
+        openSidePanel(node);
+
+        // Smooth cinematic fly-to keeping the node framed comfortably
+        const nx = node.x || 0;
+        const ny = node.y || 0;
+        const nz = node.z || 0;
+        const dist = 152;
+        const hyp = Math.hypot(nx, ny, nz);
+        const ratio = hyp > 1 ? 1 + dist / hyp : 1;
+        const targetCam = hyp > 1
+          ? { x: nx * ratio, y: ny * ratio + 14, z: nz * ratio }
+          : { x: nx, y: ny + 18, z: nz + dist };
+
+        cameraFlyingUntil = performance.now() + 1250;
+        Graph.cameraPosition(targetCam, { x: nx, y: ny, z: nz }, 1100);
+      }
+
+      // =========================================================================
+      // ONE DOOR FOR NEW NOTES (Viewer side): addNote(note, newLinks, anchorId)
+      // Every future feature that adds a note to the live galaxy calls addNote():
+      //   1. Birth at the 3D position of its most related existing node
+      //   2. Link into the live graph (matching build.py links) & update counts
+      //   3. Brief star-birth glow pulse
+      //   4. Fly the camera to the newborn star & open its panel
+      // =========================================================================
+      function addNote(note, newLinks = [], anchorId = null) {
+        if (!note || typeof note.id !== 'number') return null;
+
+        // 1. Register group color & legend pill if new (e.g. captures/)
+        ensureGroupInLegend(note.group || 'captures');
+
+        // Choose the most related existing node as the birth coordinates
+        let anchorNode = (Number.isInteger(anchorId) && GRAPH.nodes[anchorId]) ? GRAPH.nodes[anchorId] : null;
+        if (!anchorNode && Array.isArray(newLinks) && newLinks.length > 0) {
+          const firstLink = newLinks[0];
+          const otherId = endpointId(firstLink.source) === note.id
+            ? endpointId(firstLink.target)
+            : endpointId(firstLink.source);
+          if (GRAPH.nodes[otherId]) anchorNode = GRAPH.nodes[otherId];
+        }
+        if (!anchorNode && GRAPH.nodes.length > 0) {
+          anchorNode = GRAPH.nodes[0];
+        }
+
+        const ax = anchorNode && Number.isFinite(anchorNode.x) ? anchorNode.x : 0;
+        const ay = anchorNode && Number.isFinite(anchorNode.y) ? anchorNode.y : 0;
+        const az = anchorNode && Number.isFinite(anchorNode.z) ? anchorNode.z : 0;
+        const jitter = () => (Math.random() - 0.5) * 14;
+
+        const liveNode = {
+          id: note.id,
+          label: note.label,
+          group: note.group || 'captures',
+          excerpt: note.excerpt || '',
+          x: ax + jitter() + 4,
+          y: ay + jitter() + 4,
+          z: az + jitter() + 4,
+        };
+
+        // Preserve strict numeric id === array index invariant
+        if (note.id === GRAPH.nodes.length) {
+          GRAPH.nodes.push(liveNode);
+        } else {
+          GRAPH.nodes[note.id] = liveNode;
+        }
+
+        neighborsById.set(liveNode.id, new Set());
+        degreeById.set(liveNode.id, 0);
+
+        // 2. Normalize existing links + wire new links into adjacency & live graph
+        const normalizedLinks = GRAPH.links.map(l => ({
+          source: endpointId(l.source),
+          target: endpointId(l.target),
+        }));
+        const existingPairs = new Set(
+          normalizedLinks.map(l => `${Math.min(l.source, l.target)}:${Math.max(l.source, l.target)}`)
+        );
+
+        (Array.isArray(newLinks) ? newLinks : []).forEach(l => {
+          const s = endpointId(l.source);
+          const t = endpointId(l.target);
+          if (s === t || !neighborsById.has(s) || !neighborsById.has(t)) return;
+          const pairKey = `${Math.min(s, t)}:${Math.max(s, t)}`;
+          if (existingPairs.has(pairKey)) return;
+          existingPairs.add(pairKey);
+          normalizedLinks.push({ source: s, target: t });
+          neighborsById.get(s).add(t);
+          neighborsById.get(t).add(s);
+          degreeById.set(s, (degreeById.get(s) || 0) + 1);
+          degreeById.set(t, (degreeById.get(t) || 0) + 1);
+        });
+
+        GRAPH.links = normalizedLinks;
+        Graph.graphData({ nodes: GRAPH.nodes, links: GRAPH.links });
+        updateGraphStats();
+
+        // 3. Brief star-birth glow pulse animation
+        const pulseStart = performance.now();
+        const pulseDuration = 1600;
+        pulsingNodeId = liveNode.id;
+
+        function animateBirthPulse(now) {
+          const v = nodeVisuals.get(liveNode.id);
+          const elapsed = now - pulseStart;
+          const t = Math.min(elapsed / pulseDuration, 1);
+          if (v) {
+            // Smooth supernova rise-and-settle curve
+            const surge = Math.sin(t * Math.PI);
+            const coreMult = 1.48 + surge * 1.45;
+            const haloMult = 1.65 + surge * 2.4;
+            v.coreMat.opacity = 1.0;
+            v.coreMesh.scale.setScalar(v.baseRadius * coreMult);
+            v.haloMat.opacity = 1.0;
+            v.haloSprite.scale.set(v.baseHalo * haloMult, v.baseHalo * haloMult, 1);
+            v.labelMat.opacity = 1.0;
+
+            const baseCoreColor = new THREE.Color(v.colorHex).lerp(new THREE.Color('#ffffff'), 0.35);
+            v.coreMat.color.copy(baseCoreColor).lerp(new THREE.Color('#ffffff'), surge * 0.85);
+          }
+          if (t < 1) {
+            requestAnimationFrame(animateBirthPulse);
+          } else {
+            pulsingNodeId = null;
+            refreshNodeMaterialsOnly();
+          }
+        }
+        requestAnimationFrame(animateBirthPulse);
+
+        // 4. Fly the camera smoothly to the newborn star and open its panel
+        citedNodeIds.clear();
+        citedNodeIds.add(liveNode.id);
+        activeGroupFilter = null;
+        updateLegendState();
+        setTimeout(() => {
+          focusNode(liveNode);
+        }, 420);
+
+        return liveNode;
+      }
+
+      function clearSelection(resetCamera) {
+        selectedNode = null;
+        activeGroupFilter = null;
+        citedNodeIds.clear();
+        updateLegendState();
+        closeSidePanel();
+        refreshHighlightVisuals();
+
+        if (resetCamera) {
+          cameraFlyingUntil = performance.now() + 1150;
+          idleRadius = INITIAL_DISTANCE;
+          idleY = 70;
+          Graph.cameraPosition({ x: 0, y: 70, z: INITIAL_DISTANCE }, { x: 0, y: 0, z: 0 }, 1000);
+          setTimeout(syncOrbitFromCamera, 1080);
+        } else {
+          syncOrbitFromCamera();
+        }
+      }
+
+      // Side Panel rendering
+      const sidePanel = document.getElementById('side-panel');
+      const panelGroup = document.getElementById('panel-group');
+      const panelNodeId = document.getElementById('panel-node-id');
+      const panelTitle = document.getElementById('panel-title');
+      const panelExcerpt = document.getElementById('panel-excerpt');
+      const panelNeighbors = document.getElementById('panel-neighbors');
+      const neighborsHeading = document.getElementById('neighbors-heading');
+
+      document.getElementById('btn-close-panel').addEventListener('click', () => {
+        clearSelection(false);
+      });
+
+      function openSidePanel(node) {
+        const color = getGroupColor(node.group);
+        panelGroup.innerHTML = `<span class="legend-swatch" style="background:${color};box-shadow:0 0 8px ${color};"></span><span>${escapeHtml(node.group)}</span>`;
+        panelGroup.style.borderColor = hexToRgba(color, 0.45);
+        panelGroup.style.color = color;
+        panelNodeId.textContent = `NODE #${node.id}`;
+        panelTitle.textContent = node.label;
+        panelExcerpt.textContent = node.excerpt || 'No excerpt available.';
+
+        const nbrIds = Array.from(neighborsById.get(node.id) || []).sort((a, b) => a - b);
+        neighborsHeading.textContent = `Connected Notes (${nbrIds.length})`;
+        panelNeighbors.innerHTML = '';
+
+        if (nbrIds.length === 0) {
+          panelNeighbors.innerHTML = '<span style="font-size:12px;color:#64748b;">No direct links found.</span>';
+        } else {
+          nbrIds.forEach(nid => {
+            const target = GRAPH.nodes[nid];
+            if (!target) return;
+            const nColor = getGroupColor(target.group);
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'neighbor-chip';
+            chip.innerHTML = `<span class="legend-swatch" style="background:${nColor};box-shadow:0 0 6px ${nColor};"></span><span class="chip-text">${escapeHtml(target.label)}</span>`;
+            chip.addEventListener('click', () => focusNode(target));
+            panelNeighbors.appendChild(chip);
+          });
+        }
+
+        sidePanel.classList.add('open');
+        sidePanel.setAttribute('aria-hidden', 'false');
+        document.body.classList.add('panel-open');
+      }
+
+      function closeSidePanel() {
+        sidePanel.classList.remove('open');
+        sidePanel.setAttribute('aria-hidden', 'true');
+        document.body.classList.remove('panel-open');
+      }
+
+      // Bottom JARVIS Chat HUD & Two-Way Browser Voice Engine
+      const chatForm = document.getElementById('chat-form');
+      const chatInput = document.getElementById('chat-input');
+      const chatSubmit = document.getElementById('chat-submit');
+      const answerCard = document.getElementById('answer-card');
+      const answerStatusLabel = document.getElementById('answer-status-label');
+      const answerModelPill = document.getElementById('answer-model-pill');
+      const answerModePill = document.getElementById('answer-mode-pill');
+      const answerText = document.getElementById('answer-text');
+      const answerRawParams = document.getElementById('answer-raw-params');
+      const answerSourcesStatus = document.getElementById('answer-sources-status');
+      const answerSources = document.getElementById('answer-sources');
+
+      const voiceStatusBar = document.getElementById('voice-status-bar');
+      const voiceStatusState = document.getElementById('voice-status-state');
+      const voiceStatusDetail = document.getElementById('voice-status-detail');
+      const mutedBadge = document.getElementById('muted-badge');
+      const btnVoiceStop = document.getElementById('btn-voice-stop');
+      const btnMic = document.getElementById('btn-mic');
+      const btnHandsFree = document.getElementById('btn-handsfree');
+
+      if (IS_MUTED) {
+        mutedBadge.classList.add('visible');
+      }
+
+      // Voice & chat runtime state
+      let hasUserInteracted = false;
+      let hasPrimedAudio = false;
+      let pendingSpeechText = null;
+      let preferredVoice = null;
+      let activeUtterance = null;
+      let speechKeepaliveTimer = null;
+
+      let isSpeaking = false;
+      let isThinking = false;
+      let isListening = false;
+      let handsFree = false;
+      let manualStopRequested = false;
+      let recognition = null;
+      let restartTimer = null;
+
+      let speechBuffer = '';
+      let finishTimer = null;
+      let lastInstantInterruptAt = 0;
+      let activeChatAbort = null;
+
+      // Extensible list of voice routes checked BEFORE any utterance goes to the brain.
+      // Later prompts can push new { name, pattern, instant, handler } entries here.
+      const VOICE_ROUTES = [
+        {
+          name: 'stop',
+          pattern: /^stop(?:\s+(?:talking|speaking|now|please))?[.!?]*$/i,
+          instant: true,
+          bargeIn: true,
+          handler() {
+            interruptJarvis('Stopped.');
+          },
+        },
+        {
+          name: 'wait',
+          pattern: /^(?:wait|hold\s+on|one\s+second)[.!?]*$/i,
+          instant: true,
+          bargeIn: true,
+          handler() {
+            interruptJarvis('Paused — waiting for you.');
+          },
+        },
+        {
+          name: 'confirm_send',
+          pattern: /^confirm(?:\s+(?:send|that|it))?[.!?]*$/i,
+          instant: true,
+          bargeIn: false,
+          handler() {
+            runPendingAction('/execute-pending', 'Executing action…');
+          },
+        },
+        {
+          name: 'cancel_pending',
+          pattern: /^cancel(?:\s+(?:send|that|it|message|action|draft|reminder|event))?[.!?]*$/i,
+          instant: true,
+          bargeIn: false,
+          handler() {
+            runPendingAction('/cancel-pending', 'Cancelling…');
+          },
+        },
+        {
+          name: 'remember',
+          pattern: /^remember\s+that(?:\s+([\s\S]+))?$/i,
+          instant: false,
+          handler(match) {
+            const payload = (match[1] || '').trim();
+            rememberNote(payload);
+          },
+        },
+      ];
+
+      function setVoiceStatus(state, detail) {
+        const normalized = state || 'idle';
+        voiceStatusBar.dataset.state = normalized;
+        voiceStatusState.textContent = normalized.toUpperCase();
+
+        if (detail !== undefined) {
+          voiceStatusDetail.textContent = detail;
+        } else if (normalized === 'listening') {
+          voiceStatusDetail.textContent = handsFree
+            ? 'Hands-free · say "Jarvis" or "Hey Jarvis"'
+            : 'Speak your question…';
+        } else if (normalized === 'thinking') {
+          voiceStatusDetail.textContent = 'Consulting knowledge galaxy…';
+        } else if (normalized === 'speaking') {
+          const voiceTag = preferredVoice ? `${preferredVoice.name} (${preferredVoice.lang})` : 'Web Speech';
+          voiceStatusDetail.textContent = voiceTag;
+        } else {
+          voiceStatusDetail.textContent = IS_MUTED
+            ? 'Tab muted (?mute=1) · click mic or type below'
+            : 'Click mic to speak, or enable Hands-Free';
+        }
+
+        btnVoiceStop.classList.toggle('visible', normalized === 'speaking');
+      }
+
+      // Prefer a British English (en-GB) voice whenever the system provides one
+      const PREFERRED_GB_VOICES = [
+        'google uk english male',
+        'daniel',
+        'arthur',
+        'oliver',
+        'malcolm',
+        'google uk english female',
+        'serena',
+        'martha',
+        'microsoft ryan',
+        'microsoft george',
+        'microsoft libby',
+        'microsoft sonia',
+      ];
+
+      function selectBritishVoice() {
+        if (!('speechSynthesis' in window)) return null;
+        const voices = window.speechSynthesis.getVoices() || [];
+        if (!voices.length) return null;
+
+        const gbVoices = voices.filter(v =>
+          String(v.lang || '').toLowerCase().replace('_', '-').startsWith('en-gb')
+        );
+
+        if (gbVoices.length) {
+          for (const target of PREFERRED_GB_VOICES) {
+            const hit = gbVoices.find(v => v.name.toLowerCase().includes(target));
+            if (hit) {
+              preferredVoice = hit;
+              return hit;
+            }
+          }
+          preferredVoice = gbVoices[0];
+          return gbVoices[0];
+        }
+
+        const enVoice = voices.find(v => String(v.lang || '').toLowerCase().startsWith('en'));
+        preferredVoice = enVoice || voices[0] || null;
+        return preferredVoice;
+      }
+
+      if ('speechSynthesis' in window) {
+        selectBritishVoice();
+        if (typeof window.speechSynthesis.addEventListener === 'function') {
+          window.speechSynthesis.addEventListener('voiceschanged', selectBritishVoice);
+        } else {
+          window.speechSynthesis.onvoiceschanged = selectBritishVoice;
+        }
+      }
+
+      function cleanForSpeech(text) {
+        return String(text || '')
+          .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2')
+          .replace(/\[\[([^\]]+)\]\]/g, '$1')
+          .replace(/[*_`#]+/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+      }
+
+      function stopSpeaking(updateStatus = true) {
+        clearInterval(speechKeepaliveTimer);
+        speechKeepaliveTimer = null;
+        activeUtterance = null;
+        isSpeaking = false;
+        let wasActive = false;
+        if ('speechSynthesis' in window) {
+          wasActive = Boolean(window.speechSynthesis.speaking || window.speechSynthesis.pending);
+          if (wasActive) {
+            window.speechSynthesis.cancel();
+          }
+        }
+        if (updateStatus && !isThinking) {
+          setVoiceStatus(isListening ? 'listening' : 'idle');
+        }
+        return wasActive;
+      }
+
+      // THE ONE function that speaks. ?mute=1 is enforced right at the top so nothing can route around it.
+      function speak(text, options) {
+        if (IS_MUTED) return;
+        if (!('speechSynthesis' in window)) return;
+
+        const primeOnly = Boolean(options && options.primeOnly);
+        const spoken = primeOnly ? '' : cleanForSpeech(text);
+        if (!primeOnly && !spoken) return;
+
+        // Browsers block audio until the user interacts — never speak before first click.
+        if (!hasUserInteracted) {
+          if (!primeOnly) pendingSpeechText = spoken;
+          return;
+        }
+
+        const utterance = new SpeechSynthesisUtterance(spoken);
+        let delayMs = 0;
+
+        if (primeOnly) {
+          utterance.volume = 0;
+        } else {
+          const wasActive = stopSpeaking(false);
+          if (wasActive) delayMs = 40;
+
+          const voice = preferredVoice || selectBritishVoice();
+          if (voice) {
+            utterance.voice = voice;
+            utterance.lang = voice.lang;
+          } else {
+            utterance.lang = 'en-GB';
+          }
+          utterance.rate = 1.02;
+          utterance.pitch = 1.0;
+
+          activeUtterance = utterance;
+          isSpeaking = true;
+          setVoiceStatus('speaking', spoken);
+
+          clearInterval(speechKeepaliveTimer);
+          speechKeepaliveTimer = setInterval(() => {
+            if (isSpeaking && window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+              window.speechSynthesis.resume();
+            } else {
+              clearInterval(speechKeepaliveTimer);
+              speechKeepaliveTimer = null;
+            }
+          }, 8000);
+
+          utterance.onstart = () => {
+            if (activeUtterance !== utterance) return;
+            isSpeaking = true;
+            setVoiceStatus('speaking', spoken);
+          };
+
+          const finishSpeaking = () => {
+            if (activeUtterance !== utterance) return;
+            activeUtterance = null;
+            isSpeaking = false;
+            clearInterval(speechKeepaliveTimer);
+            speechKeepaliveTimer = null;
+            if (!isThinking) {
+              setVoiceStatus(isListening ? 'listening' : 'idle');
+            }
+          };
+
+          utterance.onend = finishSpeaking;
+          utterance.onerror = finishSpeaking;
+        }
+
+        const dispatchSpeech = () => {
+          if (!primeOnly && activeUtterance !== utterance) return;
+          window.speechSynthesis.speak(utterance);
+        };
+
+        if (delayMs > 0) {
+          setTimeout(dispatchSpeech, delayMs);
+        } else {
+          dispatchSpeech();
+        }
+      }
+
+      // Unlock Web Speech reliably on the user's first click/interaction, never before.
+      function unlockAudioOnFirstInteraction(event) {
+        hasUserInteracted = true;
+        selectBritishVoice();
+        if (!hasPrimedAudio) {
+          hasPrimedAudio = true;
+          const target = event && event.target;
+          const clickedMic = Boolean(target && target.closest && target.closest('#btn-mic'));
+          if (pendingSpeechText && !clickedMic) {
+            const queued = pendingSpeechText;
+            pendingSpeechText = null;
+            speak(queued);
+          } else {
+            pendingSpeechText = null;
+            speak('', { primeOnly: true });
+          }
+        }
+      }
+
+      window.addEventListener('pointerdown', unlockAudioOnFirstInteraction, { capture: true, once: true });
+      window.addEventListener('click', unlockAudioOnFirstInteraction, { capture: true, once: true });
+      window.addEventListener('keydown', unlockAudioOnFirstInteraction, { capture: true, once: true });
+
+      function clearSpeechBuffer() {
+        clearTimeout(finishTimer);
+        finishTimer = null;
+        speechBuffer = '';
+      }
+
+      function interruptJarvis(note) {
+        clearSpeechBuffer();
+        stopSpeaking(false);
+        if (activeChatAbort) {
+          activeChatAbort.abort();
+          activeChatAbort = null;
+          isThinking = false;
+          chatSubmit.disabled = false;
+          chatSubmit.textContent = 'Ask';
+        }
+        if (!handsFree && isListening) {
+          stopRecognition();
+        }
+        setVoiceStatus(handsFree && isListening ? 'listening' : 'idle', note);
+      }
+
+      btnVoiceStop.addEventListener('click', () => {
+        interruptJarvis('Stopped.');
+      });
+
+      function matchVoiceRoute(text, instantOnly = false, bargeInOnly = false) {
+        const cleaned = String(text || '').trim();
+        if (!cleaned) return null;
+        for (const route of VOICE_ROUTES) {
+          if (instantOnly && !route.instant) continue;
+          if (bargeInOnly && !route.bargeIn) continue;
+          const match = route.pattern.exec(cleaned);
+          if (match) return { route, match };
+        }
+        return null;
+      }
+
+      function tryInstantVoiceRoute(rawText, bargeInOnly = false) {
+        const now = performance.now();
+        if (now - lastInstantInterruptAt < 700) return false;
+        let candidate = String(rawText || '').trim();
+        const wakeMatch = WAKE_WORD_RE.exec(candidate);
+        if (wakeMatch && wakeMatch[1]) {
+          candidate = wakeMatch[1].trim();
+        }
+        const hit = matchVoiceRoute(candidate, true, bargeInOnly);
+        if (!hit) return false;
+        lastInstantInterruptAt = now;
+        hit.route.handler(hit.match, candidate);
+        return true;
+      }
+
+      function dispatchUtterance(text) {
+        const cleaned = String(text || '').trim();
+        if (!cleaned) return;
+        // Always check VOICE_ROUTES before sending anything to the brain
+        const hit = matchVoiceRoute(cleaned, false);
+        if (hit) {
+          hit.route.handler(hit.match, cleaned);
+          return;
+        }
+        submitQuestion(cleaned);
+      }
+
+      function handleCompletedVoicePhrase(combined) {
+        const phrase = String(combined || '').trim();
+        if (!phrase) {
+          if (!isThinking && !isSpeaking) {
+            setVoiceStatus(isListening ? 'listening' : 'idle');
+          }
+          return;
+        }
+
+        if (handsFree) {
+          // Wake word gate: only sentences starting with "Jarvis" or "hey Jarvis" are sent.
+          // Anything without the wake word is silently discarded — never logged, never sent anywhere.
+          const match = WAKE_WORD_RE.exec(phrase);
+          if (!match) {
+            if (!isThinking && !isSpeaking) {
+              setVoiceStatus(isListening ? 'listening' : 'idle');
+            }
+            return;
+          }
+          const command = (match[1] || '').trim();
+          if (!command) {
+            if (!isThinking && !isSpeaking) {
+              setVoiceStatus('listening', 'Listening for your question…');
+            }
+            return;
+          }
+          setVoiceStatus('heard', `"${command}"`);
+          dispatchUtterance(command);
+          return;
+        }
+
+        // Single-shot mic mode: stop mic once the combined thought completes, then dispatch
+        stopRecognition();
+        setVoiceStatus('heard', `"${phrase}"`);
+        dispatchUtterance(phrase);
+      }
+
+      function flushSpeechBuffer() {
+        finishTimer = null;
+        const combined = speechBuffer.trim();
+        speechBuffer = '';
+        if (!combined) return;
+        handleCompletedVoicePhrase(combined);
+      }
+
+      function updateListeningButtons() {
+        btnMic.classList.toggle('active', isListening && !handsFree);
+        chatForm.classList.toggle('is-listening', isListening);
+        btnHandsFree.classList.toggle('active', handsFree);
+        btnHandsFree.setAttribute('aria-pressed', String(handsFree));
+        btnHandsFree.textContent = handsFree ? 'Hands-Free: ON' : 'Hands-Free: OFF';
+      }
+
+      const SpeechRecognitionCtor = window.webkitSpeechRecognition || window.SpeechRecognition || null;
+
+      function ensureRecognition() {
+        if (recognition || !SpeechRecognitionCtor) return recognition;
+
+        const rec = new SpeechRecognitionCtor();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.maxAlternatives = 1;
+        rec.lang = navigator.language || 'en-US';
+
+        rec.onstart = () => {
+          isListening = true;
+          updateListeningButtons();
+          if (!isThinking && !isSpeaking) {
+            setVoiceStatus('listening');
+          }
+        };
+
+        rec.onresult = (event) => {
+          let finalChunk = '';
+          let interimChunk = '';
+
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const res = event.results[i];
+            const text = (res[0] && res[0].transcript) ? res[0].transcript.trim() : '';
+            if (!text) continue;
+            if (res.isFinal) {
+              finalChunk = finalChunk ? `${finalChunk} ${text}` : text;
+            } else {
+              interimChunk = interimChunk ? `${interimChunk} ${text}` : text;
+            }
+          }
+
+          if (!finalChunk && !interimChunk) return;
+
+          // While JARVIS is speaking or thinking, allow instant "stop"/"wait" barge-in
+          // and ignore other mic audio so JARVIS never triggers on its own voice.
+          if (isSpeaking || isThinking) {
+            tryInstantVoiceRoute(finalChunk || interimChunk, true);
+            return;
+          }
+
+          // Instant routes ("stop", "wait", "confirm send", "cancel") bypass FINISH_MS and fire immediately
+          if (!speechBuffer && finalChunk && tryInstantVoiceRoute(finalChunk, false)) {
+            return;
+          }
+
+          // Append finalized phrase to buffer instead of dispatching on the first pause
+          if (finalChunk) {
+            speechBuffer = speechBuffer ? `${speechBuffer} ${finalChunk}` : finalChunk;
+          }
+
+          const combinedPreview = [speechBuffer, interimChunk].filter(Boolean).join(' ').trim();
+          if (combinedPreview) {
+            setVoiceStatus('heard', `"${combinedPreview}"`);
+          }
+
+          // Restart FINISH_MS wait window whenever new speech arrives
+          if (speechBuffer) {
+            clearTimeout(finishTimer);
+            finishTimer = setTimeout(flushSpeechBuffer, FINISH_MS);
+          }
+        };
+
+        rec.onerror = (event) => {
+          const err = event && event.error ? event.error : '';
+          if (err === 'not-allowed' || err === 'service-not-allowed') {
+            handsFree = false;
+            manualStopRequested = true;
+            isListening = false;
+            clearSpeechBuffer();
+            updateListeningButtons();
+            setVoiceStatus('idle', 'Microphone permission denied.');
+          } else if (err === 'audio-capture') {
+            handsFree = false;
+            manualStopRequested = true;
+            isListening = false;
+            clearSpeechBuffer();
+            updateListeningButtons();
+            setVoiceStatus('idle', 'No microphone detected.');
+          }
+        };
+
+        rec.onend = () => {
+          isListening = false;
+          updateListeningButtons();
+
+          if (handsFree && !manualStopRequested) {
+            clearTimeout(restartTimer);
+            restartTimer = setTimeout(() => {
+              if (handsFree && !manualStopRequested) {
+                startRecognition();
+              }
+            }, 250);
+            return;
+          }
+
+          if (!isThinking && !isSpeaking && !speechBuffer) {
+            setVoiceStatus('idle');
+          }
+        };
+
+        recognition = rec;
+        return recognition;
+      }
+
+      function startRecognition() {
+        const rec = ensureRecognition();
+        if (!rec) {
+          setVoiceStatus('idle', 'Speech recognition unavailable in this browser (use Chrome/Edge).');
+          return;
+        }
+        manualStopRequested = false;
+        clearTimeout(restartTimer);
+        if (isListening) return;
+        try {
+          rec.start();
+        } catch (_) {
+          // Ignore InvalidStateError if already starting
+        }
+      }
+
+      function stopRecognition() {
+        manualStopRequested = true;
+        clearTimeout(restartTimer);
+        if (recognition && isListening) {
+          try {
+            recognition.stop();
+          } catch (_) {
+            // Ignore stop race
+          }
+        }
+        isListening = false;
+        updateListeningButtons();
+      }
+
+      if (!SpeechRecognitionCtor) {
+        btnMic.disabled = true;
+        btnHandsFree.disabled = true;
+        btnMic.title = 'Speech recognition requires Chrome or Edge (webkitSpeechRecognition)';
+        btnHandsFree.title = 'Speech recognition requires Chrome or Edge (webkitSpeechRecognition)';
+      }
+
+      btnMic.addEventListener('click', () => {
+        if (!SpeechRecognitionCtor) return;
+        if (handsFree) {
+          handsFree = false;
+          stopRecognition();
+          clearSpeechBuffer();
+          setVoiceStatus('idle');
+          return;
+        }
+        if (isListening) {
+          stopRecognition();
+          if (speechBuffer.trim()) {
+            flushSpeechBuffer();
+          } else {
+            clearSpeechBuffer();
+            setVoiceStatus('idle');
+          }
+        } else {
+          stopSpeaking(false);
+          clearSpeechBuffer();
+          startRecognition();
+        }
+      });
+
+      btnHandsFree.addEventListener('click', () => {
+        if (!SpeechRecognitionCtor) return;
+        handsFree = !handsFree;
+        clearSpeechBuffer();
+        updateListeningButtons();
+        if (handsFree) {
+          startRecognition();
+          setVoiceStatus('listening');
+        } else {
+          stopRecognition();
+          setVoiceStatus('idle');
+        }
+      });
+
+      setVoiceStatus('idle');
+
+      document.getElementById('btn-close-answer').addEventListener('click', () => {
+        answerCard.classList.remove('visible');
+        document.body.classList.remove('answer-open');
+        if (!selectedNode && citedNodeIds.size > 0) {
+          citedNodeIds.clear();
+          refreshHighlightVisuals();
+        }
+      });
+
+      function showAnswer({
+        text,
+        isError,
+        brain,
+        model,
+        nodeIndexes,
+        aboutNotes = true,
+        mode = '',
+        webSources = [],
+        rawParams = null,
+        taintBlocked = false,
+        taintActive = false,
+        expiresInSeconds = null,
+        sourcesStatus = null,
+        citations = [],
+      }) {
+        answerCard.classList.toggle('is-error', Boolean(isError));
+        answerStatusLabel.textContent = isError ? 'BRAIN CONFIGURATION NOTICE' : 'J.A.R.V.I.S';
+        const pillParts = [brain, model].filter(Boolean);
+        answerModelPill.textContent = pillParts.length ? pillParts.join(' · ') : '';
+        answerModelPill.style.display = pillParts.length ? 'inline-block' : 'none';
+        const cleanMode = (!isError && mode) ? String(mode).trim() : '';
+        if (answerModePill) {
+          answerModePill.textContent = cleanMode;
+          answerModePill.classList.toggle('mode-mail', cleanMode.toLowerCase().startsWith('mail'));
+          answerModePill.classList.toggle('mode-whatsapp', cleanMode.toLowerCase().startsWith('whatsapp'));
+          answerModePill.classList.toggle('mode-policy', cleanMode.toLowerCase().startsWith('policy'));
+          answerModePill.classList.toggle('mode-doctor', cleanMode.toLowerCase().startsWith('system'));
+          answerModePill.classList.toggle('mode-briefing', cleanMode.toLowerCase().startsWith('briefing'));
+          answerModePill.classList.toggle('mode-commitments', cleanMode.toLowerCase().startsWith('commitments'));
+          answerModePill.classList.toggle('mode-study', cleanMode.toLowerCase().startsWith('study'));
+          answerModePill.classList.toggle('mode-memory', cleanMode.toLowerCase().startsWith('memory'));
+          answerModePill.classList.toggle('mode-creator', cleanMode.toLowerCase().startsWith('creator'));
+          answerModePill.style.display = cleanMode ? 'inline-block' : 'none';
+        }
+        answerText.textContent = text;
+
+        if (answerRawParams) {
+          if (!isError && rawParams && typeof rawParams === 'object' && rawParams.channel) {
+            const timeoutSec = Number(expiresInSeconds || 120);
+            const showTaint = Boolean(taintBlocked || taintActive);
+            answerRawParams.classList.toggle('taint-active', showTaint);
+            const rows = [
+              ['channel', String(rawParams.channel || '')],
+              ['recipient', String(rawParams.recipient || '')],
+            ];
+            if (rawParams.subject) {
+              rows.push(['subject', String(rawParams.subject)]);
+            }
+            rows.push(['exact_payload', String(rawParams.exact_payload || '')]);
+            const rowsHtml = rows
+              .map(([k, v]) => `<span class="raw-params-key">${escapeHtml(k)}</span><span class="raw-params-val">${escapeHtml(v)}</span>`)
+              .join('');
+            const taintHtml = showTaint
+              ? '<span class="raw-params-taint-badge">TAINT WALL ACTIVE</span>'
+              : '';
+            answerRawParams.innerHTML =
+              `<div class="raw-params-header"><span>TIER 3 RAW PARAMS · AUTO-DENY ${escapeHtml(String(timeoutSec))}S</span>${taintHtml}</div>` +
+              `<div class="raw-params-grid">${rowsHtml}</div>`;
+            answerRawParams.style.display = 'block';
+          } else {
+            answerRawParams.innerHTML = '';
+            answerRawParams.classList.remove('taint-active');
+            answerRawParams.style.display = 'none';
+          }
+        }
+
+        if (answerSourcesStatus) {
+          const checkedArr = (!isError && sourcesStatus && Array.isArray(sourcesStatus.checked)) ? sourcesStatus.checked : [];
+          const uncheckedArr = (!isError && sourcesStatus && Array.isArray(sourcesStatus.not_checked)) ? sourcesStatus.not_checked : [];
+          if (checkedArr.length > 0 || uncheckedArr.length > 0) {
+            const partsHtml = [];
+            if (checkedArr.length > 0) {
+              partsHtml.push(`<div class="sources-checked-line">CHECKED: ${escapeHtml(checkedArr.join(', '))}</div>`);
+            }
+            if (uncheckedArr.length > 0) {
+              const ncLabels = uncheckedArr.map(u => {
+                const s = String((u && u.source) || u || '').trim();
+                const r = String((u && u.reason) || '').trim();
+                return r ? `${s} (${r})` : s;
+              }).filter(Boolean);
+              partsHtml.push(`<div class="sources-not-checked-line">NOT CHECKED: ${escapeHtml(ncLabels.join(', '))}</div>`);
+            }
+            answerSourcesStatus.classList.toggle('has-unchecked', uncheckedArr.length > 0);
+            answerSourcesStatus.innerHTML = partsHtml.join('');
+            answerSourcesStatus.style.display = 'flex';
+          } else {
+            answerSourcesStatus.innerHTML = '';
+            answerSourcesStatus.classList.remove('has-unchecked');
+            answerSourcesStatus.style.display = 'none';
+          }
+        }
+
+        answerSources.innerHTML = '';
+        const validIndexes = Array.isArray(nodeIndexes)
+          ? nodeIndexes.filter(idx => Number.isInteger(idx) && GRAPH.nodes[idx])
+          : [];
+
+        // Only move the camera or light nodes when the question was genuinely about the user's notes.
+        // Small talk, opinions, identity questions, live web searches, and uncovered questions never move the camera.
+        const shouldProveFromNotes = !isError && aboutNotes !== false && validIndexes.length > 0;
+
+        if (shouldProveFromNotes) {
+          const lbl = document.createElement('span');
+          lbl.className = 'sources-label';
+          lbl.textContent = 'SOURCES:';
+          answerSources.appendChild(lbl);
+
+          citedNodeIds.clear();
+          activeGroupFilter = null;
+          updateLegendState();
+
+          validIndexes.forEach(idx => {
+            citedNodeIds.add(idx);
+            const node = GRAPH.nodes[idx];
+            const color = getGroupColor(node.group);
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'source-chip';
+            chip.innerHTML = `<span class="legend-swatch" style="background:${color};box-shadow:0 0 6px ${color};"></span><span>${escapeHtml(node.label)}</span>`;
+            chip.addEventListener('click', () => focusNode(node));
+            answerSources.appendChild(chip);
+          });
+
+          if (validIndexes.length >= 4) {
+            // 4+ notes used: light the entire cluster instead of flying to a single node
+            selectedNode = null;
+            closeSidePanel();
+            refreshHighlightVisuals();
+          } else {
+            // 1–3 notes used: fly camera to the top source node and open its panel while speaking
+            const topNode = GRAPH.nodes[validIndexes[0]];
+            if (topNode) {
+              focusNode(topNode);
+            }
+          }
+        } else if (!isError && Array.isArray(webSources) && webSources.length > 0) {
+          const safeLinks = webSources.filter(
+            src => src && typeof src.url === 'string' && /^https?:\/\//i.test(src.url.trim())
+          ).slice(0, 5);
+          if (safeLinks.length > 0) {
+            const lbl = document.createElement('span');
+            lbl.className = 'sources-label';
+            lbl.textContent = 'SOURCES:';
+            answerSources.appendChild(lbl);
+
+            safeLinks.forEach(src => {
+              const link = document.createElement('a');
+              link.className = 'source-chip web-source-chip';
+              link.href = src.url.trim();
+              link.target = '_blank';
+              link.rel = 'noopener noreferrer';
+              const rawTitle = String(src.title || '').trim();
+              const rawSource = String(src.source || '').trim();
+              const rawDate = String(src.date || '').trim();
+              const chipLabel = rawSource && rawTitle && rawTitle.length > 42
+                ? `${rawSource} — ${rawTitle}`
+                : (rawTitle || rawSource || src.url.trim());
+              const tooltipParts = [rawTitle, rawSource, rawDate].filter(Boolean);
+              link.title = tooltipParts.join(' · ') || src.url.trim();
+              link.innerHTML = `<span class="web-source-title">${escapeHtml(chipLabel)}</span><span class="web-source-arrow" aria-hidden="true">↗</span>`;
+              answerSources.appendChild(link);
+            });
+          }
+        } else if (!isError && Array.isArray(citations) && citations.length > 0) {
+          const lbl = document.createElement('span');
+          lbl.className = 'sources-label';
+          lbl.textContent = 'CITATIONS:';
+          answerSources.appendChild(lbl);
+
+          const previewEl = document.createElement('div');
+          previewEl.className = 'study-citation-preview';
+          previewEl.style.display = 'none';
+
+          citations.slice(0, 6).forEach(cite => {
+            if (!cite || !cite.file) return;
+            const tag = cite.tag || `[${cite.file}, p. ${cite.page || 1}]`;
+            const excerpt = String(cite.excerpt || '').trim();
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'source-chip study-citation-chip';
+            chip.textContent = tag;
+            chip.title = excerpt || tag;
+            chip.addEventListener('click', () => {
+              if (previewEl.style.display === 'block' && previewEl.dataset.tag === tag) {
+                previewEl.style.display = 'none';
+              } else {
+                previewEl.dataset.tag = tag;
+                previewEl.textContent = `${tag} — ${excerpt || 'Cited passage'}`;
+                previewEl.style.display = 'block';
+              }
+            });
+            answerSources.appendChild(chip);
+          });
+          answerSources.appendChild(previewEl);
+        }
+
+        answerCard.classList.add('visible');
+        document.body.classList.add('answer-open');
+      }
+
+      // Boot greeting: one short line on load ("Hello, sir.") and nothing more.
+      // Queued for first user click (and silenced completely when ?mute=1).
+      showAnswer({
+        text: 'Hello, sir.',
+        isError: false,
+        brain: '',
+        model: '',
+        nodeIndexes: [],
+        aboutNotes: false,
+      });
+      speak('Hello, sir.');
+
+      async function runPendingAction(endpoint, busyLabel) {
+        clearSpeechBuffer();
+        pendingSpeechText = null;
+        stopSpeaking(false);
+        if (!handsFree && isListening) {
+          stopRecognition();
+        }
+
+        isThinking = true;
+        setVoiceStatus('thinking', busyLabel);
+        chatSubmit.disabled = true;
+        chatSubmit.textContent = 'Working…';
+        answerCard.classList.remove('is-error');
+        answerStatusLabel.textContent = 'J.A.R.V.I.S';
+        answerModelPill.textContent = 'action';
+        answerModelPill.style.display = 'inline-block';
+        if (answerModePill) answerModePill.style.display = 'none';
+        if (answerRawParams) { answerRawParams.innerHTML = ''; answerRawParams.style.display = 'none'; }
+        if (answerSourcesStatus) { answerSourcesStatus.innerHTML = ''; answerSourcesStatus.style.display = 'none'; }
+        answerText.textContent = busyLabel;
+        answerSources.innerHTML = '';
+        answerCard.classList.add('visible');
+        document.body.classList.add('answer-open');
+
+        try {
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+          });
+          const data = await res.json().catch(() => ({}));
+          isThinking = false;
+
+          const actionKind = (data.action && data.action.type) ? data.action.type : 'action';
+          const replyLine = data.answer || data.error || `Request failed (HTTP ${res.status}).`;
+          showAnswer({
+            text: replyLine,
+            isError: !res.ok || Boolean(data.error),
+            brain: actionKind,
+            model: endpoint === '/execute-pending' ? 'confirm' : 'cancel',
+            nodeIndexes: [],
+            aboutNotes: false,
+          });
+          speak(replyLine);
+          if (IS_MUTED || !('speechSynthesis' in window)) {
+            setVoiceStatus(isListening ? 'listening' : 'idle');
+          }
+        } catch (err) {
+          isThinking = false;
+          const failLine = `Unable to reach JARVIS server to process that action (${err.message}).`;
+          showAnswer({
+            text: failLine,
+            isError: true,
+            brain: 'whatsapp',
+            model: '',
+            nodeIndexes: [],
+            aboutNotes: false,
+          });
+          speak(failLine);
+          if (IS_MUTED || !('speechSynthesis' in window)) {
+            setVoiceStatus(isListening ? 'listening' : 'idle');
+          }
+        } finally {
+          chatSubmit.disabled = false;
+          chatSubmit.textContent = 'Ask';
+        }
+      }
+
+      async function rememberNote(rawText) {
+        const text = String(rawText || '').trim();
+        pendingSpeechText = null;
+        stopSpeaking(false);
+
+        if (!text) {
+          const msg = "I'm afraid you didn't mention what you wanted me to remember, sir.";
+          showAnswer({
+            text: msg,
+            isError: true,
+            brain: 'captures',
+            model: '',
+            nodeIndexes: [],
+            aboutNotes: false,
+          });
+          speak(msg);
+          setVoiceStatus(isListening ? 'listening' : 'idle');
+          return;
+        }
+
+        isThinking = true;
+        setVoiceStatus('thinking', `Filing: "${text}"`);
+        chatSubmit.disabled = true;
+        chatSubmit.textContent = 'Saving…';
+        answerCard.classList.remove('is-error');
+        answerStatusLabel.textContent = 'J.A.R.V.I.S';
+        answerModelPill.textContent = 'captures';
+        answerModelPill.style.display = 'inline-block';
+        if (answerModePill) answerModePill.style.display = 'none';
+        if (answerRawParams) { answerRawParams.innerHTML = ''; answerRawParams.style.display = 'none'; }
+        if (answerSourcesStatus) { answerSourcesStatus.innerHTML = ''; answerSourcesStatus.style.display = 'none'; }
+        answerText.textContent = 'Filing that into the galaxy now…';
+        answerSources.innerHTML = '';
+        answerCard.classList.add('visible');
+        document.body.classList.add('answer-open');
+
+        try {
+          const res = await fetch('/remember', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text }),
+          });
+          const data = await res.json().catch(() => ({}));
+          isThinking = false;
+
+          if (!res.ok || data.error || !data.node) {
+            const detail = data.error || `HTTP ${res.status}`;
+            const failLine = `I'm terribly sorry, sir — I failed to save that note (${detail}). Nothing was recorded.`;
+            showAnswer({
+              text: failLine,
+              isError: true,
+              brain: 'captures',
+              model: 'write failed',
+              nodeIndexes: [],
+              aboutNotes: false,
+            });
+            // Never let a capture silently fail — always announce the failure aloud
+            speak(failLine);
+            if (IS_MUTED || !('speechSynthesis' in window)) {
+              setVoiceStatus(isListening ? 'listening' : 'idle');
+            }
+            return;
+          }
+
+          // Grow the galaxy LIVE through the ONE viewer door: birth, link, pulse, fly
+          addNote(data.node, data.links || [], data.anchor);
+
+          const confirmLine = data.confirmation || `Noted and filed under captures, sir — "${data.node.label}".`;
+          showAnswer({
+            text: confirmLine,
+            isError: false,
+            brain: 'captures',
+            model: `node #${data.id}`,
+            nodeIndexes: [data.id],
+            aboutNotes: false, // addNote() already handled pulse + fly-to cleanly
+          });
+          // Add clickable source chip for the newly born star
+          const color = getGroupColor(data.node.group);
+          const lbl = document.createElement('span');
+          lbl.className = 'sources-label';
+          lbl.textContent = 'NEW STAR:';
+          answerSources.appendChild(lbl);
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'source-chip';
+          chip.innerHTML = `<span class="legend-swatch" style="background:${color};box-shadow:0 0 6px ${color};"></span><span>${escapeHtml(data.node.label)}</span>`;
+          chip.addEventListener('click', () => {
+            if (GRAPH.nodes[data.id]) focusNode(GRAPH.nodes[data.id]);
+          });
+          answerSources.appendChild(chip);
+
+          speak(confirmLine);
+          if (IS_MUTED || !('speechSynthesis' in window)) {
+            setVoiceStatus(isListening ? 'listening' : 'idle');
+          }
+        } catch (err) {
+          isThinking = false;
+          const failLine = `I'm terribly sorry, sir — I could not reach the server to save that note (${err.message}). Nothing was recorded.`;
+          showAnswer({
+            text: failLine,
+            isError: true,
+            brain: 'captures',
+            model: 'write failed',
+            nodeIndexes: [],
+            aboutNotes: false,
+          });
+          speak(failLine);
+          if (IS_MUTED || !('speechSynthesis' in window)) {
+            setVoiceStatus(isListening ? 'listening' : 'idle');
+          }
+        } finally {
+          chatSubmit.disabled = false;
+          chatSubmit.textContent = 'Ask';
+        }
+      }
+
+      async function submitQuestion(question) {
+        const cleaned = String(question || '').trim();
+        if (!cleaned) return;
+
+        pendingSpeechText = null;
+        if (activeChatAbort) {
+          activeChatAbort.abort();
+        }
+        const controller = new AbortController();
+        activeChatAbort = controller;
+
+        stopSpeaking(false);
+        isThinking = true;
+        setVoiceStatus('thinking', `"${cleaned}"`);
+
+        chatSubmit.disabled = true;
+        chatSubmit.textContent = 'Thinking…';
+        answerCard.classList.remove('is-error');
+        answerStatusLabel.textContent = 'J.A.R.V.I.S';
+        answerModelPill.textContent = 'Consulting…';
+        answerModelPill.style.display = 'inline-block';
+        if (answerModePill) answerModePill.style.display = 'none';
+        if (answerRawParams) { answerRawParams.innerHTML = ''; answerRawParams.style.display = 'none'; }
+        if (answerSourcesStatus) { answerSourcesStatus.innerHTML = ''; answerSourcesStatus.style.display = 'none'; }
+        answerText.textContent = 'One moment…';
+        answerSources.innerHTML = '';
+        answerCard.classList.add('visible');
+        document.body.classList.add('answer-open');
+
+        try {
+          const res = await fetch('/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ question: cleaned }),
+            signal: controller.signal,
+          });
+          const data = await res.json().catch(() => ({}));
+
+          if (activeChatAbort !== controller) return;
+          activeChatAbort = null;
+          isThinking = false;
+
+          if (!res.ok || data.error) {
+            showAnswer({
+              text: data.error || `Request failed (HTTP ${res.status}).`,
+              isError: true,
+              brain: data.brain || '',
+              model: data.model || '',
+              nodeIndexes: [],
+              aboutNotes: false,
+            });
+            setVoiceStatus(isListening ? 'listening' : 'idle');
+          } else {
+            chatInput.value = '';
+            const replyText = data.answer || '(No answer returned.)';
+            showAnswer({
+              text: replyText,
+              isError: false,
+              brain: data.brain || '',
+              model: data.model || '',
+              nodeIndexes: data.nodes || [],
+              aboutNotes: data.about_notes !== false,
+              mode: data.mode || '',
+              webSources: Array.isArray(data.sources) ? data.sources : [],
+              rawParams: data.raw_params || (data.pending_action && data.pending_action.raw_params) || null,
+              taintBlocked: Boolean(data.taint_blocked),
+              taintActive: Boolean(data.taint_active),
+              expiresInSeconds: data.expires_in_seconds || (data.pending_action && data.pending_action.expires_in_seconds) || null,
+              sourcesStatus: data.sources_status || null,
+              citations: Array.isArray(data.citations) ? data.citations : [],
+            });
+            speak(replyText);
+            if (IS_MUTED || !('speechSynthesis' in window)) {
+              setVoiceStatus(isListening ? 'listening' : 'idle');
+            }
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          if (activeChatAbort === controller) {
+            activeChatAbort = null;
+            isThinking = false;
+          }
+          showAnswer({
+            text: `Unable to reach JARVIS server on 127.0.0.1:4700 (${err.message}).`,
+            isError: true,
+            brain: '',
+            model: '',
+            nodeIndexes: [],
+            aboutNotes: false,
+          });
+          setVoiceStatus(isListening ? 'listening' : 'idle');
+        } finally {
+          if (!isThinking) {
+            chatSubmit.disabled = false;
+            chatSubmit.textContent = 'Ask';
+          }
+        }
+      }
+
+      chatForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const question = chatInput.value.trim();
+        if (!question) return;
+        chatInput.value = '';
+        dispatchUtterance(question);
+      });
+
+      // Keep canvas crisp on window resize
+      window.addEventListener('resize', () => {
+        Graph.width(window.innerWidth).height(window.innerHeight);
+      });
+
+      // Keyboard Escape closes side panel / memory drawer / clears highlight
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          if (memoryDrawer && memoryDrawer.classList.contains('open')) {
+            closeMemoryDrawer();
+          }
+          clearSelection(false);
+        }
+      });
+
+      // Memory Inspector slide-over drawer (Sprint 4 / R3)
+      const btnMemory = document.getElementById('btn-memory');
+      const memoryDrawer = document.getElementById('memory-drawer');
+      const btnCloseMemory = document.getElementById('btn-close-memory');
+      const memProfileInput = document.getElementById('mem-profile-input');
+      const memProfileTokens = document.getElementById('mem-profile-tokens');
+      const memProfileStatus = document.getElementById('mem-profile-status');
+      const btnSaveProfile = document.getElementById('btn-save-profile');
+      const memAddForm = document.getElementById('mem-add-form');
+      const memEntity = document.getElementById('mem-entity');
+      const memAttribute = document.getElementById('mem-attribute');
+      const memScope = document.getElementById('mem-scope');
+      const memFactInput = document.getElementById('mem-fact-input');
+      const memAddStatus = document.getElementById('mem-add-status');
+      const memFactsList = document.getElementById('mem-facts-list');
+      const memFactsCount = document.getElementById('mem-facts-count');
+      const memContradictions = document.getElementById('mem-contradictions');
+
+      function closeMemoryDrawer() {
+        if (!memoryDrawer) return;
+        memoryDrawer.classList.remove('open');
+        memoryDrawer.setAttribute('aria-hidden', 'true');
+        if (btnMemory) btnMemory.classList.remove('active');
+      }
+
+      // Cloud GPU Brain slide-over drawer (Google Colab Pro + Ollama tunnel)
+      const btnGpu = document.getElementById('btn-gpu');
+      const gpuDrawer = document.getElementById('gpu-drawer');
+      const btnCloseGpu = document.getElementById('btn-close-gpu');
+      const gpuStatusBanner = document.getElementById('gpu-status-banner');
+      const gpuConnectForm = document.getElementById('gpu-connect-form');
+      const gpuConnectInput = document.getElementById('gpu-connect-input');
+      const btnGpuDisconnect = document.getElementById('btn-gpu-disconnect');
+      const gpuActionStatus = document.getElementById('gpu-action-status');
+      const gpuNotebookPath = document.getElementById('gpu-notebook-path');
+
+      function closeGpuDrawer() {
+        if (!gpuDrawer) return;
+        gpuDrawer.classList.remove('open');
+        gpuDrawer.setAttribute('aria-hidden', 'true');
+        if (btnGpu) btnGpu.classList.remove('active');
+      }
+
+      // YouTube Shorts & Reels Creator Studio drawer
+      const btnStudio = document.getElementById('btn-studio');
+      const studioDrawer = document.getElementById('studio-drawer');
+      const btnCloseStudio = document.getElementById('btn-close-studio');
+      const studioStatusBanner = document.getElementById('studio-status-banner');
+      const studioScriptForm = document.getElementById('studio-script-form');
+      const studioTopicInput = document.getElementById('studio-topic-input');
+      const btnStudioIdeas = document.getElementById('btn-studio-ideas');
+      const studioActionStatus = document.getElementById('studio-action-status');
+      const btnStudioYtAuth = document.getElementById('btn-studio-yt-auth');
+      const studioYtBox = document.getElementById('studio-yt-box');
+      const studioProjectsCount = document.getElementById('studio-projects-count');
+      const studioProjectsList = document.getElementById('studio-projects-list');
+
+      function closeStudioDrawer() {
+        if (!studioDrawer) return;
+        studioDrawer.classList.remove('open');
+        studioDrawer.setAttribute('aria-hidden', 'true');
+        if (btnStudio) btnStudio.classList.remove('active');
+      }
+
+      async function loadCreatorStudio() {
+        try {
+          const [stRes, prRes] = await Promise.all([
+            fetch('/creator/status'),
+            fetch('/creator/projects'),
+          ]);
+          const st = await stRes.json();
+          const pr = await prRes.json();
+          if (studioStatusBanner && st.ok) {
+            const remOk = st.remotion_ready ? 'Remotion ($0 Code-to-Video) OK' : 'Remotion missing';
+            const ffOk = st.ffmpeg_installed ? 'ffmpeg OK' : 'ffmpeg missing';
+            const ytOk = st.authenticated ? 'YouTube CONNECTED' : 'YouTube not connected';
+            studioStatusBanner.classList.toggle('online', Boolean(st.remotion_ready && st.ffmpeg_installed));
+            studioStatusBanner.innerHTML =
+              `<strong>CREATOR STUDIO</strong> · ${escapeHtml(remOk)} · ${escapeHtml(ffOk)} · ${escapeHtml(ytOk)}<br>` +
+              `Raw clips: <code>${escapeHtml(st.raw_dir || 'creator_studio/raw')}</code> (${(st.raw_videos || []).length} clip(s))`;
+          }
+          if (studioYtBox && st.ok) {
+            if (st.authenticated) {
+              studioYtBox.innerHTML = 'YouTube account connected! Ask JARVIS <strong>"YouTube analytics"</strong> or click <strong>Stage YT Draft</strong> on any rendered Short (uploads as safe <code>private</code> draft behind confirmation).';
+              if (btnStudioYtAuth) btnStudioYtAuth.textContent = 'Reconnect YT';
+            } else {
+              const steps = (st.setup_steps || []).map((s, i) => `${i + 1}. ${escapeHtml(s)}`).join('<br>');
+              studioYtBox.innerHTML = `<strong>Free 2-Min Setup:</strong><br>${steps}`;
+            }
+          }
+          const projects = Array.isArray(pr.projects) ? pr.projects : [];
+          const rawVideos = Array.isArray(pr.raw_videos) ? pr.raw_videos : [];
+          if (studioProjectsCount) studioProjectsCount.textContent = `${projects.length} reel${projects.length === 1 ? '' : 's'}`;
+          if (studioProjectsList) {
+            studioProjectsList.innerHTML = '';
+            if (projects.length === 0) {
+              studioProjectsList.innerHTML = '<div class="mem-fact-meta">No Reels yet — enter a topic above or say "write a reel script about ..."</div>';
+            } else {
+              projects.forEach(p => {
+                const card = document.createElement('div');
+                card.className = 'mem-fact-card';
+                const rendered = Boolean(p.output_video_path);
+                const rawSel = rawVideos.length
+                  ? `<select class="mem-select" data-raw-select="${p.id}" style="margin-top:4px;font-size:11px;"><option value="">Voiceover + Kinetic Waveform (auto)</option>${rawVideos.map(v => `<option value="${escapeHtml(v.name)}">Clip: ${escapeHtml(v.name)} (${v.size_mb} MB)</option>`).join('')}</select>`
+                  : '';
+                card.innerHTML =
+                  `<div class="mem-fact-top">` +
+                    `<span><span class="mem-scope-badge">${escapeHtml(p.status || 'idea')}</span> #${p.id}</span>` +
+                    `<button class="mem-btn-danger" type="button" data-del-reel="${p.id}">Delete</button>` +
+                  `</div>` +
+                  `<div class="mem-fact-text"><strong>${escapeHtml(p.title || '')}</strong></div>` +
+                  (p.hook ? `<div class="mem-fact-meta">Hook: ${escapeHtml(p.hook)}</div>` : '') +
+                  rawSel +
+                  `<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">` +
+                    `<button class="mem-btn" type="button" data-render-reel="${p.id}">Render 9:16 MP4</button>` +
+                    (rendered ? `<button class="mem-btn" type="button" data-upload-reel="${p.id}">Stage YT Draft</button>` : '') +
+                  `</div>` +
+                  (p.output_video_path ? `<div class="mem-fact-meta">MP4: ${escapeHtml(p.output_video_path.split('/').pop())}</div>` : '');
+
+                const btnRender = card.querySelector('[data-render-reel]');
+                if (btnRender) {
+                  btnRender.addEventListener('click', async () => {
+                    const sel = card.querySelector('[data-raw-select]');
+                    const srcVid = sel ? sel.value : '';
+                    if (studioActionStatus) studioActionStatus.textContent = `Rendering 9:16 MP4 for Reel #${p.id}…`;
+                    const r = await fetch('/creator/render', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ project_id: p.id, source_video: srcVid }),
+                    });
+                    const d = await r.json();
+                    if (studioActionStatus) studioActionStatus.textContent = d.ok ? `Rendered #${p.id} (${d.duration_sec}s, ${d.size_mb} MB)` : (d.error || 'Render failed');
+                    loadCreatorStudio();
+                  });
+                }
+                const btnUpload = card.querySelector('[data-upload-reel]');
+                if (btnUpload) {
+                  btnUpload.addEventListener('click', async () => {
+                    if (studioActionStatus) studioActionStatus.textContent = `Staging YouTube private draft for #${p.id}…`;
+                    const r = await fetch('/creator/youtube/stage-upload', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ project_id: p.id, privacy_status: 'private' }),
+                    });
+                    const d = await r.json();
+                    if (studioActionStatus) studioActionStatus.textContent = d.ok ? 'Staged! Say "confirm" or click Confirm in chat to upload.' : (d.error || 'Stage failed');
+                  });
+                }
+                const btnDel = card.querySelector('[data-del-reel]');
+                if (btnDel) {
+                  btnDel.addEventListener('click', async () => {
+                    await fetch(`/creator/projects/${p.id}/delete`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                    loadCreatorStudio();
+                  });
+                }
+                studioProjectsList.appendChild(card);
+              });
+            }
+          }
+        } catch (err) {
+          if (studioActionStatus) studioActionStatus.textContent = `Studio load error: ${err.message}`;
+        }
+      }
+
+      if (btnStudio && studioDrawer) {
+        btnStudio.addEventListener('click', () => {
+          const opening = !studioDrawer.classList.contains('open');
+          if (opening) {
+            closeSidePanel();
+            closeMemoryDrawer();
+            closeGpuDrawer();
+            studioDrawer.classList.add('open');
+            studioDrawer.setAttribute('aria-hidden', 'false');
+            btnStudio.classList.add('active');
+            loadCreatorStudio();
+          } else {
+            closeStudioDrawer();
+          }
+        });
+      }
+      if (btnCloseStudio) btnCloseStudio.addEventListener('click', closeStudioDrawer);
+      if (studioScriptForm && studioTopicInput) {
+        studioScriptForm.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const topic = (studioTopicInput.value || '').trim();
+          if (!topic) return;
+          if (studioActionStatus) studioActionStatus.textContent = 'Writing timed Short script with active brain…';
+          try {
+            const r = await fetch('/creator/script', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ topic }),
+            });
+            const d = await r.json();
+            if (studioActionStatus) studioActionStatus.textContent = d.ok ? `Scripted Reel #${d.project.id}: ${d.project.title}` : (d.error || 'Failed');
+            if (d.ok) studioTopicInput.value = '';
+            loadCreatorStudio();
+          } catch (err) {
+            if (studioActionStatus) studioActionStatus.textContent = `Error: ${err.message}`;
+          }
+        });
+      }
+      if (btnStudioIdeas && studioTopicInput) {
+        btnStudioIdeas.addEventListener('click', async () => {
+          const topic = (studioTopicInput.value || '').trim() || 'tech & AI productivity';
+          if (studioActionStatus) studioActionStatus.textContent = `Brainstorming 5 Short ideas on "${topic}"…`;
+          try {
+            const r = await fetch('/creator/ideas', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ topic, count: 5, save_ideas: true }),
+            });
+            const d = await r.json();
+            if (studioActionStatus) studioActionStatus.textContent = d.ok ? `Saved ${(d.ideas || []).length} ideas to pipeline!` : (d.error || 'Failed');
+            loadCreatorStudio();
+          } catch (err) {
+            if (studioActionStatus) studioActionStatus.textContent = `Error: ${err.message}`;
+          }
+        });
+      }
+      if (btnStudioYtAuth) {
+        btnStudioYtAuth.addEventListener('click', async () => {
+          if (studioActionStatus) studioActionStatus.textContent = 'Starting YouTube OAuth sign-in…';
+          try {
+            const r = await fetch('/creator/youtube/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            const d = await r.json();
+            if (studioActionStatus) studioActionStatus.textContent = d.ok ? (d.message || 'YouTube connected!') : (d.error || 'Auth failed');
+            loadCreatorStudio();
+          } catch (err) {
+            if (studioActionStatus) studioActionStatus.textContent = `Auth error: ${err.message}`;
+          }
+        });
+      }
+
+      async function refreshGpuStatus(liveCheck) {
+        try {
+          const res = await fetch(`/colab/status?live=${liveCheck ? '1' : '0'}`);
+          const data = await res.json();
+          if (!res.ok || !data.ok) return;
+          if (gpuNotebookPath && data.notebook_path) {
+            gpuNotebookPath.textContent = data.notebook_path;
+          }
+          const online = Boolean(data.is_cloud_gpu && data.colab_connected);
+          if (btnGpu) {
+            btnGpu.classList.toggle('gpu-online', online);
+            btnGpu.textContent = online
+              ? `GPU: ${data.active_model || 'COLAB'}`
+              : 'GPU: LOCAL';
+          }
+          if (gpuStatusBanner) {
+            gpuStatusBanner.classList.toggle('online', online);
+            if (online) {
+              gpuStatusBanner.innerHTML =
+                `<strong>ONLINE · COLAB CLOUD GPU</strong><br>` +
+                `Model: ${escapeHtml(data.active_model || '')}<br>` +
+                `Tunnel: ${escapeHtml(data.colab_url || '')}<br>` +
+                `Auto-Fallback: ${escapeHtml(data.local_model || 'local')}`;
+            } else if (data.is_cloud_gpu && !data.colab_connected) {
+              gpuStatusBanner.innerHTML =
+                `<strong>CLOUD GPU ASLEEP (AUTO-FALLBACK ACTIVE)</strong><br>` +
+                `Configured: ${escapeHtml(data.colab_model || '')}<br>` +
+                `Fallback Local Model: ${escapeHtml(data.local_model || '')}<br>` +
+                `${data.colab_error ? escapeHtml(data.colab_error) : 'Start Colab notebook and paste fresh jarvis-gpu:// string.'}`;
+            } else {
+              gpuStatusBanner.innerHTML =
+                `<strong>LOCAL MAC MODE</strong><br>` +
+                `Active Model: ${escapeHtml(data.active_model || data.local_model || '')}<br>` +
+                `Paste a Colab <code>jarvis-gpu://...</code> code below to upgrade to a 26B/31B Cloud GPU model.`;
+            }
+          }
+        } catch (err) {
+          if (gpuActionStatus) gpuActionStatus.textContent = `Status error: ${err.message}`;
+        }
+      }
+
+      if (btnGpu && gpuDrawer) {
+        btnGpu.addEventListener('click', () => {
+          const opening = !gpuDrawer.classList.contains('open');
+          if (opening) {
+            closeSidePanel();
+            closeMemoryDrawer();
+            closeStudioDrawer();
+            gpuDrawer.classList.add('open');
+            gpuDrawer.setAttribute('aria-hidden', 'false');
+            btnGpu.classList.add('active');
+            refreshGpuStatus(true);
+          } else {
+            closeGpuDrawer();
+          }
+        });
+      }
+      if (btnCloseGpu) {
+        btnCloseGpu.addEventListener('click', closeGpuDrawer);
+      }
+      if (gpuConnectForm && gpuConnectInput) {
+        gpuConnectForm.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const val = (gpuConnectInput.value || '').trim();
+          if (!val) return;
+          if (gpuActionStatus) gpuActionStatus.textContent = 'Verifying Colab GPU tunnel…';
+          try {
+            const res = await fetch('/colab/connect', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ connect_string: val }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) {
+              if (gpuActionStatus) gpuActionStatus.textContent = data.error || 'Connection failed.';
+            } else {
+              if (gpuActionStatus) gpuActionStatus.textContent = data.message || `Connected to ${data.model}`;
+              gpuConnectInput.value = '';
+              refreshGpuStatus(false);
+            }
+          } catch (err) {
+            if (gpuActionStatus) gpuActionStatus.textContent = `Error: ${err.message}`;
+          }
+        });
+      }
+      if (btnGpuDisconnect) {
+        btnGpuDisconnect.addEventListener('click', async () => {
+          if (gpuActionStatus) gpuActionStatus.textContent = 'Switching to local Mac model…';
+          try {
+            const res = await fetch('/colab/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            const data = await res.json();
+            if (gpuActionStatus) gpuActionStatus.textContent = data.message || 'Switched to local Mac model.';
+            refreshGpuStatus(false);
+          } catch (err) {
+            if (gpuActionStatus) gpuActionStatus.textContent = `Error: ${err.message}`;
+          }
+        });
+      }
+      refreshGpuStatus(false);
+
+      async function loadMemoryInspector() {
+        try {
+          const res = await fetch('/memory');
+          const data = await res.json();
+          if (!res.ok || !data.ok) return;
+          if (memProfileInput) memProfileInput.value = data.profile_md || '';
+          if (memProfileTokens) memProfileTokens.textContent = `${data.profile_tokens || 0} / ${data.max_profile_tokens || 800} tokens`;
+          const facts = Array.isArray(data.facts) ? data.facts : [];
+          if (memFactsCount) memFactsCount.textContent = `${facts.length} active`;
+
+          if (memContradictions) {
+            const conflicts = Array.isArray(data.contradictions) ? data.contradictions : [];
+            if (conflicts.length > 0) {
+              memContradictions.style.display = 'block';
+              memContradictions.innerHTML = `<div class="sources-status-strip has-unchecked"><div class="sources-not-checked-line">CONTRADICTIONS (${conflicts.length}): ${escapeHtml(conflicts.map(c => c.reason).join(' | '))}</div></div>`;
+            } else {
+              memContradictions.style.display = 'none';
+              memContradictions.innerHTML = '';
+            }
+          }
+
+          if (memFactsList) {
+            memFactsList.innerHTML = '';
+            if (facts.length === 0) {
+              memFactsList.innerHTML = '<div class="mem-fact-meta">No active bi-temporal facts yet.</div>';
+            } else {
+              facts.forEach(f => {
+                const card = document.createElement('div');
+                card.className = 'mem-fact-card';
+                const vf = String(f.valid_from || '').slice(0, 19).replace('T', ' ');
+                card.innerHTML =
+                  `<div class="mem-fact-top">` +
+                    `<span><span class="mem-scope-badge">${escapeHtml(f.scope_tag || 'general')}</span> ${escapeHtml(f.entity || '')} · ${escapeHtml(f.attribute || '')}</span>` +
+                    `<button class="mem-btn-danger" type="button" data-supersede-id="${escapeHtml(String(f.id))}">Supersede / Forget</button>` +
+                  `</div>` +
+                  `<div class="mem-fact-text">${escapeHtml(f.fact || '')}</div>` +
+                  `<div class="mem-fact-meta">#${escapeHtml(String(f.id))} · valid_from ${escapeHtml(vf)}</div>`;
+                const btnSup = card.querySelector('[data-supersede-id]');
+                if (btnSup) {
+                  btnSup.addEventListener('click', async () => {
+                    await fetch(`/memory/${f.id}/supersede`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                    loadMemoryInspector();
+                  });
+                }
+                memFactsList.appendChild(card);
+              });
+            }
+          }
+        } catch (err) {
+          if (memProfileStatus) memProfileStatus.textContent = `Load error: ${err.message}`;
+        }
+      }
+
+      if (btnMemory && memoryDrawer) {
+        btnMemory.addEventListener('click', () => {
+          const opening = !memoryDrawer.classList.contains('open');
+          if (opening) {
+            closeSidePanel();
+            closeGpuDrawer();
+            closeStudioDrawer();
+            memoryDrawer.classList.add('open');
+            memoryDrawer.setAttribute('aria-hidden', 'false');
+            btnMemory.classList.add('active');
+            loadMemoryInspector();
+          } else {
+            closeMemoryDrawer();
+          }
+        });
+      }
+      if (btnCloseMemory) {
+        btnCloseMemory.addEventListener('click', closeMemoryDrawer);
+      }
+      if (btnSaveProfile && memProfileInput) {
+        btnSaveProfile.addEventListener('click', async () => {
+          memProfileStatus.textContent = 'Saving…';
+          try {
+            const res = await fetch('/memory/profile', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ profile_md: memProfileInput.value }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              memProfileStatus.textContent = data.error || 'Failed to save';
+            } else {
+              memProfileStatus.textContent = `Saved (${data.tokens} tokens)`;
+              if (memProfileTokens) memProfileTokens.textContent = `${data.tokens} / ${data.max_tokens} tokens`;
+            }
+          } catch (err) {
+            memProfileStatus.textContent = `Error: ${err.message}`;
+          }
+        });
+      }
+      if (memAddForm) {
+        memAddForm.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const factVal = (memFactInput && memFactInput.value || '').trim();
+          if (!factVal) return;
+          memAddStatus.textContent = 'Saving…';
+          try {
+            const res = await fetch('/memory', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                entity: (memEntity && memEntity.value || '').trim(),
+                attribute: (memAttribute && memAttribute.value || '').trim(),
+                scope_tag: (memScope && memScope.value) || 'general',
+                fact: factVal,
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              memAddStatus.textContent = data.error || 'Error saving fact';
+            } else {
+              memAddStatus.textContent = data.superseded_ids && data.superseded_ids.length
+                ? `Updated (superseded #${data.superseded_ids.join(', #')})`
+                : `Added fact #${data.id}`;
+              if (memFactInput) memFactInput.value = '';
+              loadMemoryInspector();
+            }
+          } catch (err) {
+            memAddStatus.textContent = `Error: ${err.message}`;
+          }
+        });
+      }
+
+      function hexToRgba(hex, alpha) {
+        const c = new THREE.Color(hex);
+        return `rgba(${Math.round(c.r * 255)}, ${Math.round(c.g * 255)}, ${Math.round(c.b * 255)}, ${alpha})`;
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+    })();
+  </script>
+</body>
+</html>

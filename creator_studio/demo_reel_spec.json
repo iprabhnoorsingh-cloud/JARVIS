@@ -1,0 +1,46 @@
+{
+  "title": "How I Make YouTube Shorts With 100% Code ($0 Video Tokens)",
+  "channel_tag": "J.A.R.V.I.S STUDIO",
+  "theme": "cyber",
+  "accent_color": "#38bdf8",
+  "voice": "en-US-AndrewNeural",
+  "scenes": [
+    {
+      "kind": "hook",
+      "badge": "ZERO VIDEO TOKENS",
+      "headline": "Every Frame of This Reel Is Pure Code.",
+      "subtext": "No Sora credits. No paid video APIs. Built right on a Mac.",
+      "narration": "Every single frame of this video was written in pure code, using zero video tokens and costing zero dollars."
+    },
+    {
+      "kind": "code",
+      "badge": "REACT + REMOTION",
+      "headline": "Motion Graphics Compiled Like Software",
+      "code_title": "JarvisReel.tsx",
+      "code_lines": [
+        "const pop = spring({ frame, fps });",
+        "<MotionBackground theme=\"cyber\" />",
+        "<CodeRevealScene lines={script} />",
+        "<KineticCaptions words={edgeTTS} />"
+      ],
+      "narration": "Instead of paying for AI video generators, Remotion compiles React components, spring physics, and word-synced neural audio straight into MP4."
+    },
+    {
+      "kind": "stat",
+      "badge": "COST PER SHORT",
+      "headline": "Unlimited 1080p Reels",
+      "stat_prefix": "$",
+      "stat_value": 0,
+      "stat_label": "Cost Per Rendered YouTube Short",
+      "subtext": "1 to 2 studio-grade Reels every day on autopilot.",
+      "narration": "That means you can ship one to two clean, animated YouTube Shorts every single day for literally zero dollars."
+    },
+    {
+      "kind": "cta",
+      "badge": "BUILT WITH JARVIS",
+      "headline": "Code Your Content Engine.",
+      "subtext": "Save & Follow for Daily Builds",
+      "narration": "Save this and follow if you want to see how JARVIS automates the whole channel."
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+# Private local configuration, credentials, tokens & OAuth files
+config.json
+contacts.json
+aliases.json
+profile.md
+style_profiles.json
+youtube_client_secret.json
+youtube_token.json
+*.vcf
+.env
+.env.*
+
+# Local SQLite databases, memory mirrors & runtime state
+jarvis_state.db
+jarvis_state.db-wal
+jarvis_state.db-shm
+*.db
+*.sqlite
+*.sqlite3
+memory_mirror/
+
+# Personal notes captures, generated index & personal docs
+.notes_index.json
+notes/captures/
+study_docs/*
+!study_docs/.gitkeep
+*.pptx
+
+# Rendered videos, raw clips & local TTS scratch audio
+creator_studio/raw/*
+!creator_studio/raw/.gitkeep
+creator_studio/renders/*
+!creator_studio/renders/.gitkeep
+creator_studio/thumbnails/*
+!creator_studio/thumbnails/.gitkeep
+remotion_studio/public/*
+!remotion_studio/public/.gitkeep
+
+# Machine-specific launchd plist
+scripts/com.jarvis.morning-briefing.plist
+
+# Dependencies, build caches & OS junk
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+remotion_studio/node_modules/
+remotion_studio/.remotion/
+.DS_Store
+*.log
+*.tmp
