@@ -1,6 +1,16 @@
 {
   "boot_brain": "normal",
   "study_paths": [],
+  "mail_imap": {
+    "enabled": false,
+    "provider": "gmail",
+    "email": "PUT-YOUR-EMAIL@gmail.com",
+    "password": "PUT-YOUR-APP-PASSWORD-HERE",
+    "imap_host": "imap.gmail.com",
+    "imap_port": 993,
+    "smtp_host": "smtp.gmail.com",
+    "smtp_port": 465
+  },
   "brains": {
     "normal": {
       "provider": "openai",

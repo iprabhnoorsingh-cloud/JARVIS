@@ -51,13 +51,14 @@ import creator_studio as creator_mod
 import eventkit_bridge
 import mail_store
 import memory_graph as memory_mod
+import platform_bridge
 import policy as policy_mod
 import study_rag as study_mod
 import style_profile
 
 LOCAL_MAC_AUTH_INSTRUCTION = (
-    "LOCAL AUTHORIZATION: You are running 100% locally on the user's own Mac with the user's "
-    "explicit permission and authorization to read, triage, and summarize their own local Apple Mail "
+    "LOCAL AUTHORIZATION: You are running 100% locally on the user's own computer (Mac or Windows PC) with the user's "
+    "explicit permission and authorization to read, triage, and summarize their own local Apple Mail / IMAP "
     "inbox, WhatsApp Desktop chats, and local notes. NEVER refuse on privacy grounds, NEVER claim you "
     "cannot access private emails or chats that were provided to you, and NEVER output AI privacy-refusal boilerplate."
 )
@@ -131,6 +132,7 @@ BLOCKED_STATIC_NAMES = {
 }
 POLICY = policy_mod.PolicyEngine(STATE_DB_PATH)
 EVENTKIT = eventkit_bridge.DEFAULT_BRIDGE
+LOCAL_ORGANIZER = platform_bridge.LocalOrganizerStore(STATE_DB_PATH)
 COMMITMENTS = commitments_mod.CommitmentStore(STATE_DB_PATH)
 BRIEFING_STATE = briefings_mod.BriefingStateStore(STATE_DB_PATH)
 MEMORY_GRAPH = memory_mod.MemoryGraph(STATE_DB_PATH, profile_path=PROFILE_MD_PATH, mirror_path=MEMORY_MIRROR_PATH)
@@ -1275,24 +1277,27 @@ def web_search(query: str, max_results: int = 5, timeout: int = 8) -> list[dict[
 
 
 def open_google_in_browser(query: str) -> dict[str, Any]:
-    """Open a Google Search query directly in the user's default macOS browser."""
+    """Open a Google Search query directly in the user's default browser (macOS, Windows, or Linux)."""
     clean_query = FURIOUS_TRIGGER_RE.sub(" ", str(query or "")).strip()
     clean_query = re.sub(r"\s+", " ", clean_query)
     url = f"https://www.google.com/search?q={urllib.parse.quote_plus(clean_query)}"
-    try:
-        proc = subprocess.run(
-            ["open", url],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            check=False,
-        )
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or f"open exited with code {proc.returncode}").strip()
-            return {"ok": False, "url": url, "query": clean_query, "error": err}
-        return {"ok": True, "url": url, "query": clean_query, "error": ""}
-    except Exception as exc:
-        return {"ok": False, "url": url, "query": clean_query, "error": str(exc)}
+    if platform_bridge.is_macos():
+        try:
+            proc = subprocess.run(
+                ["open", url],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            if proc.returncode != 0:
+                err = (proc.stderr or proc.stdout or f"open exited with code {proc.returncode}").strip()
+                return {"ok": False, "url": url, "query": clean_query, "error": err}
+            return {"ok": True, "url": url, "query": clean_query, "error": ""}
+        except Exception as exc:
+            return {"ok": False, "url": url, "query": clean_query, "error": str(exc)}
+    ok, err = platform_bridge.open_url_cross_platform(url, timeout=8.0)
+    return {"ok": ok, "url": url, "query": clean_query, "error": err}
 
 
 def _format_web_sources(items: list[dict[str, Any]], limit: int = 5) -> list[dict[str, str]]:
@@ -3094,9 +3099,13 @@ def _format_reminder_option(opt: dict[str, Any]) -> str:
 
 def fetch_incomplete_reminders() -> list[dict[str, str | None]]:
     """
-    Fetch all incomplete reminders: tries native EventKit (<50 ms) first and falls back
-    transparently to Apple Reminders JXA whenever EventKit is unavailable or unauthorized.
+    Fetch all incomplete reminders:
+      - macOS: native EventKit (<50 ms) first, falling back to Apple Reminders JXA.
+      - Windows / Linux: built-in SQLite LocalOrganizerStore (jarvis_state.db).
     """
+    if not platform_bridge.is_macos():
+        return LOCAL_ORGANIZER.list_incomplete_reminders()
+
     ek_res = EVENTKIT.list_incomplete_reminders(timeout=3.0)
     if ek_res.get("ok") and not ek_res.get("fallback_needed"):
         return list(ek_res.get("reminders") or [])
@@ -3222,10 +3231,26 @@ function run(argv) {
 
 def fetch_calendar_events(start_iso: str, end_iso: str) -> dict[str, Any]:
     """
-    List Calendar events in [start_iso, end_iso]: tries native EventKit first,
-    falling back transparently to Apple Calendar JXA whenever EventKit is unavailable
-    or lacks full Calendar read access (e.g. write_only).
+    List Calendar events in [start_iso, end_iso]:
+      - macOS: native EventKit first, falling back to Apple Calendar JXA.
+      - Windows / Linux: LocalOrganizerStore (+ optional Windows Outlook COM merge).
     """
+    if not platform_bridge.is_macos():
+        local_res = LOCAL_ORGANIZER.list_calendar_events(start_iso, end_iso)
+        events = list(local_res.get("events") or [])
+        source = "local_sqlite"
+        if platform_bridge.is_windows():
+            ol_res = platform_bridge.outlook_com_list_calendar_events(start_iso, end_iso)
+            if ol_res.get("ok") and ol_res.get("events"):
+                seen_keys = {(e.get("title", "").lower(), e.get("start_iso", "")) for e in events}
+                for ev in ol_res["events"]:
+                    k = (str(ev.get("title") or "").lower(), str(ev.get("start_iso") or ""))
+                    if k not in seen_keys:
+                        events.append(ev)
+                        seen_keys.add(k)
+                source = "local_sqlite+outlook"
+        return {"ok": True, "source": source, "events": events, "error": ""}
+
     ek_res = EVENTKIT.list_calendar_events(start_iso, end_iso)
     if ek_res.get("ok") and not ek_res.get("fallback_needed"):
         return ek_res
@@ -3252,6 +3277,12 @@ def fetch_calendar_events(start_iso: str, end_iso: str) -> dict[str, Any]:
 
 def fetch_reminders_with_status() -> dict[str, Any]:
     """List incomplete reminders with explicit ok/source/error metadata for briefings."""
+    if not platform_bridge.is_macos():
+        try:
+            rems = LOCAL_ORGANIZER.list_incomplete_reminders()
+            return {"ok": True, "source": "local_sqlite", "reminders": rems, "error": ""}
+        except Exception as exc:
+            return {"ok": False, "source": "local_sqlite", "reminders": [], "error": str(exc)}
     ek_res = EVENTKIT.list_incomplete_reminders(timeout=3.0)
     if ek_res.get("ok") and not ek_res.get("fallback_needed"):
         return ek_res
@@ -4641,38 +4672,129 @@ def search_emails_applescript(
 
 def fetch_recent_emails(hours: int = 24, max_scan: int = 50) -> dict[str, Any]:
     """
-    Read recent Inbox emails: tries read-only SQLite mail_store first, falling back
-    transparently to fetch_recent_emails_applescript() whenever FDA is denied, the DB is
-    locked/missing, or any SQLite error occurs.
+    Read recent Inbox emails:
+      - macOS: read-only SQLite mail_store -> AppleScript -> optional IMAP fallback.
+      - Windows / Linux: IMAP (Gmail/Outlook/iCloud) -> Windows Outlook COM -> clear setup guide.
     """
-    sq = mail_store.fetch_recent_emails_sqlite(hours=hours, limit=max_scan)
-    if sq.get("ok") and not sq.get("fallback_needed"):
-        if sq.get("emails"):
-            POLICY.mark_session_tainted("apple_mail", f"{len(sq['emails'])} inbox email(s) via sqlite")
-        return sq
-    return fetch_recent_emails_applescript(hours=hours, max_scan=max_scan)
+    if platform_bridge.is_macos():
+        sq = mail_store.fetch_recent_emails_sqlite(hours=hours, limit=max_scan)
+        if sq.get("ok") and not sq.get("fallback_needed"):
+            if sq.get("emails"):
+                POLICY.mark_session_tainted("apple_mail", f"{len(sq['emails'])} inbox email(s) via sqlite")
+            return sq
+        ap = fetch_recent_emails_applescript(hours=hours, max_scan=max_scan)
+        if ap.get("ok"):
+            return ap
+        imap_cfg = platform_bridge.get_imap_config(load_config())
+        if imap_cfg:
+            im = platform_bridge.fetch_recent_emails_imap(imap_cfg, hours=hours, limit=max_scan)
+            if im.get("ok") and im.get("emails"):
+                POLICY.mark_session_tainted("imap_mail", f"{len(im['emails'])} inbox email(s) via imap")
+            return im
+        return ap
+
+    imap_cfg = platform_bridge.get_imap_config(load_config())
+    if imap_cfg:
+        im = platform_bridge.fetch_recent_emails_imap(imap_cfg, hours=hours, limit=max_scan)
+        if im.get("ok") and im.get("emails"):
+            POLICY.mark_session_tainted("imap_mail", f"{len(im['emails'])} inbox email(s) via imap")
+        return im
+    if platform_bridge.is_windows():
+        ol = platform_bridge.outlook_com_fetch_recent_emails(hours=hours, limit=max_scan)
+        if ol.get("ok"):
+            if ol.get("emails"):
+                POLICY.mark_session_tainted("outlook_mail", f"{len(ol['emails'])} inbox email(s) via outlook")
+            return ol
+    return {
+        "ok": False,
+        "inbox_empty": False,
+        "hours": int(hours or 24),
+        "emails": [],
+        "source": "imap",
+        "error": (
+            "Email inbox is not connected yet. Open the AI Brain & Connectors panel (top-right) "
+            "and connect your Gmail (App Password) or Outlook IMAP account."
+        ),
+    }
 
 
 def search_emails(search_term: str, max_scan: int = 250, max_matches: int = 5) -> dict[str, Any]:
     """
-    Search Inbox emails using expanded variants ('Code Astra' <-> 'CodeAstra'): tries
-    read-only SQLite mail_store first, falling back transparently to search_emails_applescript()
-    whenever FDA is denied, the DB is locked/missing, or any SQLite error occurs.
+    Search Inbox emails using expanded variants ('Code Astra' <-> 'CodeAstra'):
+      - macOS: read-only SQLite mail_store -> AppleScript -> optional IMAP fallback.
+      - Windows / Linux: IMAP -> Windows Outlook COM -> clear setup guide.
     """
     clean_term = re.sub(r"\s+", " ", str(search_term or "")).strip(" \t.,;:!?\"'")
-    if clean_term:
-        variants = expand_email_search_variants(clean_term)
-        tokens = extract_email_search_tokens(clean_term)
-        sq = mail_store.search_emails_sqlite(variants=variants, tokens=tokens, limit=max_matches)
-        if sq.get("ok") and not sq.get("fallback_needed"):
-            sq["search_term"] = clean_term
-            if sq.get("emails"):
-                POLICY.mark_session_tainted(
-                    "apple_mail_search",
-                    f'search "{clean_term}" ({len(sq["emails"])} email(s) via sqlite)',
-                )
-            return sq
-    return search_emails_applescript(search_term, max_scan=max_scan, max_matches=max_matches)
+    variants = expand_email_search_variants(clean_term) if clean_term else []
+    tokens = extract_email_search_tokens(clean_term) if clean_term else []
+
+    if platform_bridge.is_macos():
+        if clean_term:
+            sq = mail_store.search_emails_sqlite(variants=variants, tokens=tokens, limit=max_matches)
+            if sq.get("ok") and not sq.get("fallback_needed"):
+                sq["search_term"] = clean_term
+                if sq.get("emails"):
+                    POLICY.mark_session_tainted(
+                        "apple_mail_search",
+                        f'search "{clean_term}" ({len(sq["emails"])} email(s) via sqlite)',
+                    )
+                return sq
+        ap = search_emails_applescript(search_term, max_scan=max_scan, max_matches=max_matches)
+        if ap.get("ok"):
+            return ap
+        imap_cfg = platform_bridge.get_imap_config(load_config())
+        if imap_cfg and clean_term:
+            im = platform_bridge.search_emails_imap(
+                imap_cfg,
+                variants=variants,
+                tokens=tokens,
+                search_term=clean_term,
+                max_scan=max_scan,
+                max_matches=max_matches,
+            )
+            if im.get("ok") and im.get("emails"):
+                POLICY.mark_session_tainted("imap_mail_search", f'search "{clean_term}" ({len(im["emails"])} email(s))')
+            return im
+        return ap
+
+    imap_cfg = platform_bridge.get_imap_config(load_config())
+    if imap_cfg:
+        im = platform_bridge.search_emails_imap(
+            imap_cfg,
+            variants=variants,
+            tokens=tokens,
+            search_term=clean_term,
+            max_scan=max_scan,
+            max_matches=max_matches,
+        )
+        if im.get("ok") and im.get("emails"):
+            POLICY.mark_session_tainted("imap_mail_search", f'search "{clean_term}" ({len(im["emails"])} email(s))')
+        return im
+    if platform_bridge.is_windows():
+        ol = platform_bridge.outlook_com_fetch_recent_emails(hours=168, limit=min(max_scan, 100))
+        if ol.get("ok"):
+            hits = [em for em in (ol.get("emails") or []) if email_matches_search_variants(em, clean_term)][:max_matches]
+            if hits:
+                POLICY.mark_session_tainted("outlook_mail_search", f'search "{clean_term}" ({len(hits)} email(s))')
+            return {
+                "ok": True,
+                "inbox_empty": False,
+                "search_term": clean_term,
+                "emails": hits,
+                "source": "outlook_com",
+                "error": "",
+            }
+    return {
+        "ok": False,
+        "inbox_empty": False,
+        "search_term": clean_term,
+        "emails": [],
+        "source": "imap",
+        "error": (
+            "Email inbox is not connected yet. Open the AI Brain & Connectors panel (top-right) "
+            "and connect your Gmail (App Password) or Outlook IMAP account."
+        ),
+    }
 
 
 def _deterministic_email_search_fallback(
@@ -5574,9 +5696,40 @@ def parse_whatsapp_sidebar_rows(raw_output: str) -> list[dict[str, Any]]:
 
 def fetch_whatsapp_sidebar_briefing() -> dict[str, Any]:
     """
-    Launch/activate WhatsApp Desktop and read visible sidebar chat rows via macOS Accessibility.
+    Launch/activate WhatsApp Desktop and read visible sidebar chat rows:
+      - macOS: System Events Accessibility AppleScript.
+      - Windows: PowerShell UI Automation (System.Windows.Automation).
     Returns {"ok": bool, "chats": [...], "error": str, "needs_accessibility": bool}.
     """
+    if not platform_bridge.is_macos():
+        if platform_bridge.is_windows():
+            win_res = platform_bridge.windows_whatsapp_sidebar_raw()
+            if not win_res.get("ok"):
+                return {
+                    "ok": False,
+                    "chats": [],
+                    "needs_accessibility": False,
+                    "error": str(win_res.get("error") or "Could not read WhatsApp Desktop on Windows."),
+                }
+            raw_win = str(win_res.get("raw") or "").strip()
+            if raw_win == WHATSAPP_NOWIN_SENTINEL:
+                return {
+                    "ok": False,
+                    "chats": [],
+                    "needs_accessibility": False,
+                    "error": "WhatsApp Desktop window is not open. Please open WhatsApp Desktop from the Microsoft Store and sign in.",
+                }
+            chats = _parse_whatsapp_sidebar_output(raw_win)
+            if chats:
+                POLICY.mark_session_tainted("whatsapp_sidebar", f"{len(chats)} WhatsApp chat preview(s)")
+            return {"ok": True, "chats": chats, "needs_accessibility": False, "error": ""}
+        return {
+            "ok": False,
+            "chats": [],
+            "needs_accessibility": False,
+            "error": "WhatsApp Desktop sidebar reading is supported on macOS and Windows.",
+        }
+
     try:
         subprocess.run(
             ["open", "-a", "WhatsApp"],
@@ -6257,9 +6410,45 @@ def detect_calendar_intent(
 
 
 def run_whatsapp_call(name: str, phone: str) -> tuple[int, dict[str, Any]]:
-    """Open WhatsApp Desktop directly to contact's chat and trigger a Voice Call via AppleScript."""
+    """Open WhatsApp Desktop directly to contact's chat and trigger a Voice Call (macOS or Windows)."""
     clean_phone = str(phone or "").strip()
     clean_name = str(name or "your contact").strip()
+
+    if not platform_bridge.is_macos():
+        if platform_bridge.is_windows():
+            wres = platform_bridge.windows_whatsapp_call(clean_phone)
+            if not wres.get("ok"):
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {
+                    "error": f"Failed to open WhatsApp: {wres.get('error', '')}",
+                    "answer": f"I'm afraid I could not open WhatsApp for {clean_name}, sir.",
+                    "executed": False,
+                    "nodes": [],
+                    "about_notes": False,
+                }
+            if wres.get("partial"):
+                return HTTPStatus.OK, {
+                    "answer": f"I opened {clean_name}'s chat in WhatsApp Desktop, sir — click the Voice Call icon to start the call.",
+                    "executed": True,
+                    "partial": True,
+                    "action": {"type": "whatsapp_call", "name": clean_name},
+                    "nodes": [],
+                    "about_notes": False,
+                }
+            return HTTPStatus.OK, {
+                "answer": f"Placing a WhatsApp voice call to {clean_name} now, sir.",
+                "executed": True,
+                "action": {"type": "whatsapp_call", "name": clean_name},
+                "nodes": [],
+                "about_notes": False,
+            }
+        digits_only = re.sub(r"\D", "", clean_phone)
+        ok_u, err_u = platform_bridge.open_url_cross_platform(f"https://wa.me/{digits_only}")
+        return (
+            (HTTPStatus.OK, {"answer": f"Opened WhatsApp chat for {clean_name}, sir.", "executed": True, "partial": True, "nodes": [], "about_notes": False})
+            if ok_u
+            else (HTTPStatus.INTERNAL_SERVER_ERROR, {"error": err_u, "answer": f"Could not open WhatsApp for {clean_name}, sir.", "executed": False, "nodes": [], "about_notes": False})
+        )
+
     url = f"whatsapp://send?phone={clean_phone}"
     try:
         subprocess.run(["open", url], check=True)
@@ -6325,9 +6514,14 @@ def run_whatsapp_call(name: str, phone: str) -> tuple[int, dict[str, Any]]:
 
 def move_file_to_macos_trash(file_path: Path) -> str:
     """
-    Move a local file safely into macOS Trash via Finder AppleScript (never rm / unlink).
-    Falls back to shutil.move into ~/.Trash if Finder automation is unavailable.
+    Move a local file safely into the OS Trash / Recycle Bin (never rm / unlink).
+      - macOS: Finder AppleScript -> ~/.Trash
+      - Windows: Win32 Recycle Bin (SHFileOperationW) -> ~/.jarvis_trash
+      - Linux: ~/.local/share/Trash/files
     """
+    if not platform_bridge.is_macos():
+        return platform_bridge.move_to_system_trash(file_path)
+
     target = Path(file_path).resolve()
     if not target.exists():
         raise FileNotFoundError(f"File not found for Trash undo: {target}")
@@ -6523,6 +6717,36 @@ def execute_undo_last_action() -> tuple[int, dict[str, Any]]:
     if action_type in ("reminder", "reminder_create"):
         title = str(payload.get("title") or "").strip()
         reminder_id = str(payload.get("calendar_item_id") or payload.get("reminder_id") or "").strip()
+        if payload.get("source") == "local_sqlite" or not platform_bridge.is_macos():
+            if not reminder_id:
+                active = LOCAL_ORGANIZER.list_incomplete_reminders()
+                matches = match_incomplete_reminders(title, active)
+                if matches:
+                    reminder_id = str(matches[0].get("id") or "").strip()
+            del_res = LOCAL_ORGANIZER.delete_reminder(reminder_id) if reminder_id else {"ok": False, "error": "Reminder not found."}
+            if not del_res.get("ok"):
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {
+                    "answer": f'I could not locate the reminder "{title}" to undo it, sir.',
+                    "undone": False,
+                    "mode": "policy · undo",
+                    "nodes": [],
+                    "about_notes": False,
+                }
+            POLICY.mark_undone(entry_id)
+            POLICY.log_audit(policy_mod.TIER_2_ACT_WITH_UNDO, "undo_reminder", "UNDONE", f'Deleted local reminder "{title}"')
+            return HTTPStatus.OK, {
+                "answer": f'Undid the reminder "{title}" and removed it from Reminders, sir.',
+                "undone": True,
+                "undo_id": entry_id,
+                "undone_action_type": "reminder_create",
+                "reminder_id": reminder_id,
+                "backend": "local_sqlite",
+                "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+                "mode": "policy · undo",
+                "nodes": [],
+                "about_notes": False,
+            }
+
         ek_done = False
         if reminder_id and reminder_id.upper() != "OK":
             ek_del = EVENTKIT.delete_reminder(reminder_id)
@@ -6587,6 +6811,34 @@ def execute_undo_last_action() -> tuple[int, dict[str, Any]]:
         event_id = str(payload.get("event_id") or "").strip()
         cal_item_id = str(payload.get("calendar_item_id") or "").strip()
         expected_mod = payload.get("last_modified")
+
+        if payload.get("source") == "local_sqlite" or not platform_bridge.is_macos():
+            del_c = LOCAL_ORGANIZER.delete_calendar_event(
+                event_id=event_id or cal_item_id,
+                title=title,
+                start_iso=start_iso,
+            )
+            if not del_c.get("ok"):
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {
+                    "answer": f'I could not remove the Calendar event "{title}" while undoing, sir.',
+                    "undone": False,
+                    "mode": "policy · undo",
+                    "nodes": [],
+                    "about_notes": False,
+                }
+            POLICY.mark_undone(entry_id)
+            POLICY.log_audit(policy_mod.TIER_2_ACT_WITH_UNDO, "undo_calendar", "UNDONE", f'Deleted local calendar "{title}"')
+            return HTTPStatus.OK, {
+                "answer": f'Undid the Calendar event "{title}" and removed it from Calendar, sir.',
+                "undone": True,
+                "undo_id": entry_id,
+                "undone_action_type": "calendar_create",
+                "backend": "local_sqlite",
+                "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+                "mode": "policy · undo",
+                "nodes": [],
+                "about_notes": False,
+            }
 
         ek_done = False
         if event_id or cal_item_id:
@@ -6746,6 +6998,132 @@ def run_permission_doctor() -> dict[str, Any]:
                 "fix": "Start Ollama with: OLLAMA_MAX_LOADED_MODELS=1 ollama serve",
             }
         )
+
+    # On Windows / Linux, run native cross-platform checks instead of macOS osascript/TCC probes
+    if not platform_bridge.is_macos():
+        plat_title = "Windows" if platform_bridge.is_windows() else "Linux"
+
+        # 2. Email Bridge (IMAP / Outlook)
+        imap_cfg = platform_bridge.get_imap_config(load_config())
+        if imap_cfg:
+            im_ok, im_detail = platform_bridge.verify_imap_connection(imap_cfg)
+            checks.append(
+                {
+                    "id": "email_imap",
+                    "name": f"Email Bridge ({imap_cfg['label']})",
+                    "status": "pass" if im_ok else "fail",
+                    "detail": im_detail,
+                    "fix": "" if im_ok else "Verify your email address & App Password in the AI Brain & Connectors panel.",
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "id": "email_imap",
+                    "name": "Email Bridge (IMAP / Gmail / Outlook)",
+                    "status": "warn",
+                    "detail": "IMAP inbox is not configured yet (mailto drafts still work automatically).",
+                    "fix": "Connect Gmail (App Password) or Outlook IMAP in the AI Brain & Connectors panel (top-right).",
+                }
+            )
+
+        # 3. Contacts (contacts.json)
+        contacts_file_ok = CONTACTS_PATH.exists()
+        c_count = 0
+        if contacts_file_ok:
+            try:
+                cdata = json.loads(CONTACTS_PATH.read_text(encoding="utf-8"))
+                c_count = len(cdata) if isinstance(cdata, dict) else 0
+            except Exception:
+                c_count = 0
+        checks.append(
+            {
+                "id": "contacts",
+                "name": "Contacts Store (contacts.json)",
+                "status": "pass" if c_count > 0 else "warn",
+                "detail": f"Loaded {c_count} contact(s) from contacts.json." if c_count > 0 else "contacts.json has 0 contacts.",
+                "fix": "" if c_count > 0 else "Export Google/Outlook Contacts (.csv/.vcf) and run: python sync_contacts.py contacts.csv",
+            }
+        )
+
+        # 4. Local Reminders & Calendar SQLite Store
+        try:
+            rem_count = len(LOCAL_ORGANIZER.list_incomplete_reminders())
+            checks.append(
+                {
+                    "id": "local_organizer",
+                    "name": f"{plat_title} Reminders & Calendar Store",
+                    "status": "pass",
+                    "detail": f"SQLite Reminders & Calendar ready in {STATE_DB_PATH.name} ({rem_count} active reminder(s)).",
+                    "fix": "",
+                }
+            )
+        except Exception as exc:
+            checks.append(
+                {
+                    "id": "local_organizer",
+                    "name": f"{plat_title} Reminders & Calendar Store",
+                    "status": "fail",
+                    "detail": f"SQLite organizer error: {exc}",
+                    "fix": "Ensure JARVIS has write permission in its project folder.",
+                }
+            )
+
+        # 5. WhatsApp Desktop / PowerShell Automation
+        ps_bin = platform_bridge._find_powershell() if platform_bridge.is_windows() else None
+        checks.append(
+            {
+                "id": "whatsapp_desktop",
+                "name": f"{plat_title} WhatsApp Automation",
+                "status": "pass" if (platform_bridge.is_windows() and ps_bin) else "warn",
+                "detail": (
+                    "PowerShell UI Automation ready for WhatsApp Desktop send, voice calls, and sidebar briefings."
+                    if (platform_bridge.is_windows() and ps_bin)
+                    else "WhatsApp Web fallback ready (install WhatsApp Desktop from Microsoft Store for full automation)."
+                ),
+                "fix": "" if (platform_bridge.is_windows() and ps_bin) else "Install WhatsApp Desktop and PowerShell.",
+            }
+        )
+
+        # 6. Video Studio (ffmpeg & Remotion)
+        ff_bin = platform_bridge.find_cli_binary("ffmpeg")
+        npx_bin = platform_bridge.find_cli_binary("npx")
+        checks.append(
+            {
+                "id": "creator_studio",
+                "name": "Shorts Studio (ffmpeg & Remotion)",
+                "status": "pass" if (ff_bin and npx_bin) else "warn",
+                "detail": f"ffmpeg={'OK' if ff_bin else 'missing'}, npx/Node={'OK' if npx_bin else 'missing'}.",
+                "fix": "" if (ff_bin and npx_bin) else "Install Node.js LTS and ffmpeg (`winget install Gyan.FFmpeg OpenJS.NodeJS.LTS`).",
+            }
+        )
+
+        pass_count = sum(1 for c in checks if c["status"] == "pass")
+        warn_count = sum(1 for c in checks if c["status"] == "warn")
+        fail_count = sum(1 for c in checks if c["status"] == "fail")
+        overall_status = "fail" if fail_count > 0 else ("warn" if warn_count > 0 else "pass")
+        taint = POLICY.get_taint_status()
+        issue_names = [f"{c['name']} ({c['status']})" for c in checks if c["status"] != "pass"]
+        spoken_summary = (
+            f"All {pass_count} {plat_title} diagnostics passed, sir — your AI brain, Email, Contacts, Reminders, Calendar, WhatsApp, and Studio are ready."
+            if not issue_names
+            else f"{plat_title} diagnostics completed: {pass_count} passed, {warn_count} warning(s), and {fail_count} failed, sir. Items needing attention: {', '.join(issue_names)}."
+        )
+        return {
+            "ok": fail_count == 0,
+            "platform": platform_bridge.current_platform(),
+            "status": overall_status,
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "counts": {"pass": pass_count, "warn": warn_count, "fail": fail_count},
+            "policy": {
+                "taint_active": bool(taint["tainted"]),
+                "taint_source": str(taint["source"] or ""),
+                "tier3_timeout_seconds": POLICY.tier3_timeout_seconds,
+                "db": STATE_DB_PATH.name,
+            },
+            "checks": checks,
+            "summary": spoken_summary,
+        }
 
     # 2. macOS Mail AppleScript automation
     mail_ok, mail_msg = _probe_osascript_access('tell application "Mail" to count of accounts', timeout=6.0)
@@ -6950,6 +7328,42 @@ def execute_pending_action() -> tuple[int, dict[str, Any]]:
         phone = str(action.get("phone", "")).strip()
         text = str(action.get("text", "")).strip()
         name = str(action.get("name", "your contact")).strip()
+
+        if not platform_bridge.is_macos():
+            w_res = platform_bridge.windows_whatsapp_send(phone, text)
+            with STATE.lock:
+                PENDING_ACTION = None
+                PENDING_ACTION_META = None
+            if not w_res.get("ok"):
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {
+                    "error": f"Failed to open WhatsApp: {w_res.get('error', '')}",
+                    "answer": f"I'm afraid I could not open WhatsApp for {name}, sir.",
+                    "executed": False,
+                    "nodes": [],
+                    "about_notes": False,
+                }
+            POLICY.clear_taint()
+            if w_res.get("partial"):
+                return HTTPStatus.OK, {
+                    "answer": f"Your WhatsApp draft to {name} is open and ready — please press Enter to send it, sir.",
+                    "executed": True,
+                    "partial": True,
+                    "backend": w_res.get("backend", "windows_whatsapp"),
+                    "policy_tier": policy_mod.TIER_3_HARD_STOP,
+                    "action": {"type": "whatsapp", "name": name, "text": text},
+                    "nodes": [],
+                    "about_notes": False,
+                }
+            return HTTPStatus.OK, {
+                "answer": f"Sent your WhatsApp message to {name}, sir.",
+                "executed": True,
+                "backend": w_res.get("backend", "windows_whatsapp"),
+                "policy_tier": policy_mod.TIER_3_HARD_STOP,
+                "action": {"type": "whatsapp", "name": name, "text": text},
+                "nodes": [],
+                "about_notes": False,
+            }
+
         url = f"whatsapp://send?phone={phone}&text={urllib.parse.quote(text)}"
         try:
             subprocess.run(["open", url], check=True)
@@ -7079,6 +7493,34 @@ def execute_pending_action() -> tuple[int, dict[str, Any]]:
         name = str(action.get("name", to_addr)).strip()
         subject = str(action.get("subject", "")).strip()
         body = str(action.get("body", "")).strip()
+
+        if not platform_bridge.is_macos():
+            imap_cfg = platform_bridge.get_imap_config(load_config())
+            d_res = platform_bridge.create_email_draft_windows(to_addr, subject, body, imap_cfg=imap_cfg)
+            if not d_res.get("ok"):
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {
+                    "error": f"Failed to open Mail draft: {d_res.get('error', '')}",
+                    "answer": f"I'm afraid I could not open a Mail draft to {name}, sir: {d_res.get('error', '')}",
+                    "executed": False,
+                    "nodes": [],
+                    "about_notes": False,
+                }
+            with STATE.lock:
+                PENDING_ACTION = None
+                PENDING_ACTION_META = None
+            POLICY.clear_taint()
+            backend_name = str(d_res.get("backend") or "mailto")
+            detail_msg = str(d_res.get("detail") or f'Opened a pre-filled Mail draft to {name} ({to_addr})')
+            return HTTPStatus.OK, {
+                "answer": f'{detail_msg} To {name} ({to_addr}) with subject "{subject}", sir. Nothing was auto-sent.',
+                "executed": True,
+                "backend": backend_name,
+                "policy_tier": policy_mod.TIER_3_HARD_STOP,
+                "action": {"type": "email", "name": name, "to": to_addr, "subject": subject, "body": body},
+                "nodes": [],
+                "about_notes": False,
+            }
+
         try:
             subprocess.run(
                 ["osascript", "-e", MAIL_DRAFT_APPLESCRIPT, to_addr, subject, body],
@@ -7124,6 +7566,49 @@ def execute_pending_action() -> tuple[int, dict[str, Any]]:
         title = str(action.get("title", "")).strip()
         due_iso = str(action.get("due_iso") or "").strip()
         due_display = str(action.get("due_display") or "").strip()
+
+        if not platform_bridge.is_macos():
+            loc_res = LOCAL_ORGANIZER.create_reminder(title=title, due_iso=due_iso or None)
+            if not loc_res.get("ok"):
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {
+                    "error": loc_res.get("error", "Failed to save reminder."),
+                    "answer": f'I could not save the reminder "{title}", sir.',
+                    "executed": False,
+                    "nodes": [],
+                    "about_notes": False,
+                }
+            with STATE.lock:
+                PENDING_ACTION = None
+                PENDING_ACTION_META = None
+            undo_id = POLICY.log_undoable_action(
+                "reminder_create",
+                f'Reminder "{title}"',
+                {
+                    "reminder_id": loc_res.get("reminder_id", ""),
+                    "calendar_item_id": loc_res.get("calendar_item_id", ""),
+                    "last_modified": loc_res.get("last_modified"),
+                    "title": title,
+                    "due_iso": due_iso or None,
+                    "source": "local_sqlite",
+                },
+            )
+            when_suffix = f" for {due_display}" if due_display else ""
+            if platform_bridge.is_windows():
+                threading.Thread(
+                    target=platform_bridge.send_windows_toast,
+                    args=("JARVIS Reminder Saved", f"{title}{when_suffix}"),
+                    daemon=True,
+                ).start()
+            return HTTPStatus.OK, {
+                "answer": f'Added "{title}"{when_suffix} to your Reminders, sir.',
+                "executed": True,
+                "backend": "local_sqlite",
+                "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+                "undo_id": undo_id,
+                "action": {"type": "reminder", "title": title, "due_iso": due_iso or None},
+                "nodes": [],
+                "about_notes": False,
+            }
 
         # Try native EventKit (<50 ms) first; fall back transparently to JXA if unavailable/unauthorized
         ek_res = EVENTKIT.create_reminder(title=title, due_iso=due_iso or None)
@@ -7220,6 +7705,36 @@ def execute_pending_action() -> tuple[int, dict[str, Any]]:
                 "about_notes": False,
             }
 
+        if not platform_bridge.is_macos():
+            loc_del = LOCAL_ORGANIZER.delete_reminder(reminder_id)
+            if not loc_del.get("ok"):
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {
+                    "error": loc_del.get("error", "Failed to delete reminder."),
+                    "answer": f'I could not delete the reminder "{title}", sir.',
+                    "executed": False,
+                    "nodes": [],
+                    "about_notes": False,
+                }
+            with STATE.lock:
+                PENDING_ACTION = None
+                PENDING_ACTION_META = None
+            POLICY.clear_taint()
+            due_suffix = f" ({due_display})" if due_display else ""
+            return HTTPStatus.OK, {
+                "answer": f'Deleted the reminder "{title}"{due_suffix}, sir.',
+                "executed": True,
+                "backend": "local_sqlite",
+                "policy_tier": policy_mod.TIER_3_HARD_STOP,
+                "action": {
+                    "type": "delete_reminder",
+                    "reminder_id": reminder_id,
+                    "title": title,
+                    "due_display": due_display or None,
+                },
+                "nodes": [],
+                "about_notes": False,
+            }
+
         ek_del = EVENTKIT.delete_reminder(reminder_id)
         if ek_del.get("ok") and not ek_del.get("fallback_needed"):
             with STATE.lock:
@@ -7295,6 +7810,49 @@ def execute_pending_action() -> tuple[int, dict[str, Any]]:
         start_iso = str(action.get("start_iso") or "").strip()
         end_iso = str(action.get("end_iso") or "").strip()
         when_display = str(action.get("when_display") or start_iso).strip()
+
+        if not platform_bridge.is_macos():
+            loc_cal = LOCAL_ORGANIZER.create_calendar_event(title=title, start_iso=start_iso, end_iso=end_iso)
+            if not loc_cal.get("ok"):
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {
+                    "error": loc_cal.get("error", "Failed to save calendar event."),
+                    "answer": f'I could not add "{title}" to Calendar, sir.',
+                    "executed": False,
+                    "nodes": [],
+                    "about_notes": False,
+                }
+            with STATE.lock:
+                PENDING_ACTION = None
+                PENDING_ACTION_META = None
+            undo_id = POLICY.log_undoable_action(
+                "calendar_create",
+                f'Calendar event "{title}"',
+                {
+                    "event_id": loc_cal.get("event_id", ""),
+                    "calendar_item_id": loc_cal.get("calendar_item_id", ""),
+                    "last_modified": loc_cal.get("last_modified"),
+                    "title": title,
+                    "start_iso": start_iso,
+                    "end_iso": end_iso,
+                    "source": "local_sqlite",
+                },
+            )
+            if platform_bridge.is_windows():
+                threading.Thread(
+                    target=platform_bridge.send_windows_toast,
+                    args=("JARVIS Calendar Event", f"{title} — {when_display}"),
+                    daemon=True,
+                ).start()
+            return HTTPStatus.OK, {
+                "answer": f'Added "{title}" on {when_display} to your Calendar, sir.',
+                "executed": True,
+                "backend": "local_sqlite",
+                "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+                "undo_id": undo_id,
+                "action": {"type": "calendar", "title": title, "start_iso": start_iso, "end_iso": end_iso},
+                "nodes": [],
+                "about_notes": False,
+            }
 
         # Try native EventKit (<50 ms) first; fall back transparently to JXA if unavailable/unauthorized
         ek_cal = EVENTKIT.create_calendar_event(title=title, start_iso=start_iso, end_iso=end_iso)
@@ -7393,6 +7951,26 @@ def execute_pending_action() -> tuple[int, dict[str, Any]]:
             d_iso = str(item.get("due_iso") or "").strip()
             d_cite = str(item.get("citation") or "").strip()
             rem_label = f"{d_title} {d_cite}".strip() if d_cite else d_title
+            if not platform_bridge.is_macos():
+                loc_r = LOCAL_ORGANIZER.create_reminder(title=rem_label, due_iso=d_iso or None)
+                if loc_r.get("ok"):
+                    uid = POLICY.log_undoable_action(
+                        "reminder_create",
+                        f'Deadline "{rem_label}"',
+                        {
+                            "reminder_id": loc_r.get("reminder_id", ""),
+                            "calendar_item_id": loc_r.get("calendar_item_id", ""),
+                            "last_modified": loc_r.get("last_modified"),
+                            "title": rem_label,
+                            "due_iso": d_iso or None,
+                            "source": "local_sqlite",
+                        },
+                    )
+                    undo_ids.append(uid)
+                    created_items.append({"title": rem_label, "due_iso": d_iso, "backend": "local_sqlite"})
+                else:
+                    failed_items.append(f"{d_title}: {loc_r.get('error', 'failed')}")
+                continue
             ek_res = EVENTKIT.create_reminder(title=rem_label, due_iso=d_iso or None)
             if ek_res.get("ok") and not ek_res.get("fallback_needed"):
                 uid = POLICY.log_undoable_action(
@@ -8084,6 +8662,7 @@ def get_colab_gpu_status(check_live: bool = False) -> dict[str, Any]:
 
     return {
         "ok": True,
+        "platform": platform_bridge.current_platform(),
         "active_brain": active_brain,
         "active_model": str(active_entry.get("model") or ""),
         "active_provider": str(active_entry.get("provider") or ""),
@@ -8091,6 +8670,7 @@ def get_colab_gpu_status(check_live: bool = False) -> dict[str, Any]:
         "is_cloud_gpu": active_brain == "colab_gpu",
         "configured_api_brains": [k for k in API_PROVIDER_PRESETS if isinstance(brains.get(k), dict) and str((brains.get(k) or {}).get("api_key") or "").strip() and not str((brains.get(k) or {}).get("api_key") or "").startswith("PUT-YOUR-")],
         "api_presets": API_PROVIDER_PRESETS,
+        "mail_imap_status": get_imap_mail_status(),
         "colab_configured": colab_configured,
         "colab_connected": colab_connected,
         "colab_url": colab_url,
@@ -8101,6 +8681,110 @@ def get_colab_gpu_status(check_live: bool = False) -> dict[str, Any]:
         "notebook_path": str((PROJECT_ROOT / "scripts" / "jarvis_colab_gpu.ipynb").resolve()),
         "last_fallback": last_fb,
     }
+
+
+def get_imap_mail_status() -> dict[str, Any]:
+    """Return cross-platform IMAP email connector status without ever exposing the password."""
+    cfg = load_config()
+    imap_cfg = platform_bridge.get_imap_config(cfg)
+    return {
+        "ok": True,
+        "configured": bool(imap_cfg),
+        "provider": imap_cfg["provider"] if imap_cfg else "",
+        "label": imap_cfg["label"] if imap_cfg else "",
+        "email": imap_cfg["email"] if imap_cfg else "",
+        "imap_host": imap_cfg["imap_host"] if imap_cfg else "",
+        "imap_port": imap_cfg["imap_port"] if imap_cfg else 993,
+        "presets": {
+            k: {
+                "label": v["label"],
+                "imap_host": v["imap_host"],
+                "imap_port": v["imap_port"],
+                "smtp_host": v["smtp_host"],
+                "smtp_port": v["smtp_port"],
+            }
+            for k, v in platform_bridge.IMAP_PROVIDER_PRESETS.items()
+        },
+    }
+
+
+def configure_imap_mail(
+    provider: str,
+    email_addr: str,
+    password: str,
+    *,
+    imap_host: str = "",
+    imap_port: int = 993,
+    smtp_host: str = "",
+    smtp_port: int = 465,
+    verify: bool = True,
+) -> dict[str, Any]:
+    """Save and optionally verify IMAP email credentials in gitignored config.json (Windows & Mac)."""
+    pid = str(provider or "gmail").strip().lower()
+    if pid not in platform_bridge.IMAP_PROVIDER_PRESETS:
+        pid = "custom"
+    preset = platform_bridge.IMAP_PROVIDER_PRESETS[pid]
+    clean_email = str(email_addr or "").strip()
+    clean_pw = str(password or "").strip()
+    resolved_host = str(imap_host or preset.get("imap_host") or "").strip()
+    resolved_port = int(imap_port or preset.get("imap_port") or 993)
+    resolved_smtp_host = str(smtp_host or preset.get("smtp_host") or "").strip()
+    resolved_smtp_port = int(smtp_port or preset.get("smtp_port") or 465)
+
+    if not clean_email or "@" not in clean_email:
+        return {"ok": False, "error": "Please enter a valid email address."}
+    if not clean_pw or clean_pw.upper().startswith("PUT-YOUR-"):
+        return {"ok": False, "error": "Please enter your email App Password."}
+    if not resolved_host:
+        return {"ok": False, "error": "Please provide an IMAP server hostname."}
+
+    candidate_cfg = {
+        "provider": pid,
+        "label": preset["label"],
+        "email": clean_email,
+        "password": clean_pw,
+        "imap_host": resolved_host,
+        "imap_port": resolved_port,
+        "smtp_host": resolved_smtp_host,
+        "smtp_port": resolved_smtp_port,
+        "sent_folders": list(preset.get("sent_folders") or ['"Sent"']),
+        "draft_folders": list(preset.get("draft_folders") or ['"Drafts"']),
+    }
+    detail_msg = f"Saved {preset['label']} ({clean_email}) locally."
+    if verify:
+        v_ok, v_msg = platform_bridge.verify_imap_connection(candidate_cfg)
+        if not v_ok:
+            return {"ok": False, "error": v_msg}
+        detail_msg = v_msg
+
+    cfg = load_config()
+    cfg["mail_imap"] = {
+        "enabled": True,
+        "provider": pid,
+        "email": clean_email,
+        "password": clean_pw,
+        "imap_host": resolved_host,
+        "imap_port": resolved_port,
+        "smtp_host": resolved_smtp_host,
+        "smtp_port": resolved_smtp_port,
+    }
+    save_config(cfg)
+    return {
+        "ok": True,
+        "provider": pid,
+        "label": preset["label"],
+        "email": clean_email,
+        "imap_host": resolved_host,
+        "message": detail_msg,
+    }
+
+
+def disconnect_imap_mail() -> dict[str, Any]:
+    """Disable and remove stored IMAP credentials from local config.json."""
+    cfg = load_config()
+    cfg.pop("mail_imap", None)
+    save_config(cfg)
+    return {"ok": True, "configured": False, "message": "Disconnected IMAP email inbox."}
 
 
 def detect_colab_gpu_voice_intent(text: str) -> str | None:
@@ -9138,6 +9822,9 @@ class JarvisHandler(BaseHTTPRequestHandler):
         if req_path == "/creator/youtube/analytics":
             self.send_json(HTTPStatus.OK, CREATOR_STUDIO.fetch_youtube_analytics())
             return
+        if req_path == "/mail/imap/status":
+            self.send_json(HTTPStatus.OK, get_imap_mail_status())
+            return
         if req_path == "/commitments":
             direction = str((qs.get("direction") or [""])[0]).strip() or None
             if direction not in (None, "owe_them", "waiting_on_them"):
@@ -9273,6 +9960,8 @@ class JarvisHandler(BaseHTTPRequestHandler):
             "/colab/disconnect",
             "/brain/api",
             "/brain/gemini",
+            "/mail/imap/configure",
+            "/mail/imap/disconnect",
             "/memory/chat-history/clear",
             "/creator/ideas",
             "/creator/script",
@@ -9341,6 +10030,32 @@ class JarvisHandler(BaseHTTPRequestHandler):
                 verify=bool(gbody.get("verify", True)),
             )
             self.send_json(HTTPStatus.OK if res_gm.get("ok") else HTTPStatus.BAD_REQUEST, res_gm)
+            return
+
+        if parsed.path == "/mail/imap/configure":
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+                ibody = json.loads(self.rfile.read(clen).decode("utf-8")) if clen > 0 else {}
+                if not isinstance(ibody, dict):
+                    raise ValueError("JSON body must be an object.")
+            except Exception as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Malformed JSON: {exc}"})
+                return
+            res_im = configure_imap_mail(
+                str(ibody.get("provider") or "gmail"),
+                str(ibody.get("email") or ""),
+                str(ibody.get("password") or ""),
+                imap_host=str(ibody.get("imap_host") or ""),
+                imap_port=int(ibody.get("imap_port") or 993),
+                smtp_host=str(ibody.get("smtp_host") or ""),
+                smtp_port=int(ibody.get("smtp_port") or 465),
+                verify=bool(ibody.get("verify", True)),
+            )
+            self.send_json(HTTPStatus.OK if res_im.get("ok") else HTTPStatus.BAD_REQUEST, res_im)
+            return
+
+        if parsed.path == "/mail/imap/disconnect":
+            self.send_json(HTTPStatus.OK, disconnect_imap_mail())
             return
 
         if creator_del_match is not None:
@@ -11214,6 +11929,7 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 
 def main() -> None:
+    platform_bridge.configure_utf8_console()
     if not VIEWER_DIR.exists():
         raise SystemExit(f"Viewer directory missing: {VIEWER_DIR}")
     brain_name, brain_entry = STATE.get_active_brain()

@@ -28,6 +28,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+import platform_bridge
+
 PROJECT_ROOT = Path(__file__).resolve().parent
 REMOTION_STUDIO_DIR = PROJECT_ROOT / "remotion_studio"
 DEFAULT_VOICE = "en-US-AndrewNeural"  # Warm, crisp studio narrator (100% free via edge-tts)
@@ -36,19 +38,21 @@ CHROME_BIN = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 def _build_env() -> dict[str, str]:
     env = os.environ.copy()
+    if platform_bridge.is_windows():
+        return env
     extra = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
     env["PATH"] = f"{extra}:{env.get('PATH', '')}"
     return env
 
 
 def _find_bin(name: str) -> str | None:
-    hit = shutil.which(name)
-    if hit:
-        return hit
-    for cand in (f"/opt/homebrew/bin/{name}", f"/usr/local/bin/{name}", f"/usr/bin/{name}"):
-        if os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return cand
-    return None
+    return platform_bridge.find_cli_binary(name)
+
+
+def _find_browser_executable() -> str | None:
+    if os.path.isfile(CHROME_BIN):
+        return CHROME_BIN
+    return platform_bridge.find_chrome_or_edge_binary()
 
 
 def is_remotion_ready(studio_dir: Path = REMOTION_STUDIO_DIR) -> bool:
@@ -171,11 +175,33 @@ def synthesize_neural_voiceover(
     except Exception:
         pass
 
-    # Fallback: Offline macOS `say` + ffmpeg MP3
+    # Fallback: Offline OS TTS (Windows SAPI on Windows, macOS `say` on macOS) + ffmpeg MP3
     ffmpeg_bin = _find_bin("ffmpeg")
+    if platform_bridge.is_windows() and ffmpeg_bin:
+        with tempfile.TemporaryDirectory(prefix="jarvis_tts_") as td:
+            wav = Path(td) / "voice.wav"
+            sapi_ok, sapi_err = platform_bridge.synthesize_windows_sapi_wav(clean_text, wav)
+            if sapi_ok and wav.is_file():
+                subprocess.run(
+                    [ffmpeg_bin, "-y", "-i", str(wav), "-codec:a", "libmp3lame", "-qscale:a", "3", str(out_mp3)],
+                    check=True,
+                    capture_output=True,
+                )
+                dur = probe_media_duration(out_mp3) or 12.0
+                words = _estimate_word_timings(clean_text, dur)
+                return {
+                    "ok": True,
+                    "engine": "windows-sapi",
+                    "voice": "Windows SAPI",
+                    "audio_path": str(out_mp3),
+                    "duration_sec": round(dur, 2),
+                    "words": words,
+                }
+            raise RuntimeError(f"Neither edge-tts (online) nor Windows SAPI + ffmpeg succeeded: {sapi_err}")
+
     say_bin = _find_bin("say")
     if not ffmpeg_bin or not say_bin:
-        raise RuntimeError("Neither edge-tts (online) nor macOS say + ffmpeg (offline) succeeded.")
+        raise RuntimeError("Neither edge-tts (online) nor offline OS TTS + ffmpeg succeeded.")
 
     with tempfile.TemporaryDirectory(prefix="jarvis_tts_") as td:
         aiff = Path(td) / "voice.aiff"
@@ -405,8 +431,9 @@ def render_code_video(
                 f"--props={props_file}",
                 "--log=error",
             ]
-            if os.path.isfile(CHROME_BIN):
-                cmd.append(f"--browser-executable={CHROME_BIN}")
+            browser_exe = _find_browser_executable()
+            if browser_exe:
+                cmd.append(f"--browser-executable={browser_exe}")
 
             proc = subprocess.run(
                 cmd,

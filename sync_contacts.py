@@ -19,7 +19,10 @@ from aliases.json.
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
+import os
 import quopri
 import re
 import sqlite3
@@ -27,6 +30,8 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+import platform_bridge
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 CONTACTS_OUTPUT = PROJECT_ROOT / "contacts.json"
@@ -179,6 +184,121 @@ def read_contacts_from_vcf(vcf_path: Path) -> list[tuple[str, list[str], list[st
         raise FileNotFoundError(f"vCard file not found: {vcf_path}")
     text = vcf_path.read_text(encoding="utf-8", errors="replace")
     return parse_vcf_text(text)
+
+
+def parse_csv_text(csv_text: str) -> list[tuple[str, list[str], list[str]]]:
+    """
+    Parse Google Contacts, Outlook, or generic CSV exports into
+    [(full_name, [raw_phone, ...], [raw_email, ...]), ...].
+    """
+    cleaned = str(csv_text or "").lstrip("\ufeff")
+    if not cleaned.strip():
+        return []
+    reader = csv.DictReader(io.StringIO(cleaned))
+    entries: list[tuple[str, list[str], list[str]]] = []
+    for row in reader:
+        if not isinstance(row, dict):
+            continue
+        low_map = {str(k or "").strip().lower(): str(v or "").strip() for k, v in row.items() if k}
+
+        name = (
+            low_map.get("name")
+            or low_map.get("full name")
+            or low_map.get("display name")
+            or ""
+        ).strip()
+        if not name:
+            first = low_map.get("first name") or low_map.get("given name") or ""
+            middle = low_map.get("middle name") or low_map.get("additional name") or ""
+            last = low_map.get("last name") or low_map.get("family name") or ""
+            name = " ".join(p for p in (first, middle, last) if p).strip()
+        if not name:
+            continue
+
+        phones: list[str] = []
+        emails: list[str] = []
+        for col_low, val in low_map.items():
+            if not val:
+                continue
+            if "phone" in col_low or "mobile" in col_low or "tel" in col_low:
+                for piece in re.split(r"\s*:::\s*|;|,", val):
+                    piece = piece.strip()
+                    if piece:
+                        phones.append(piece)
+            elif "e-mail" in col_low or "email" in col_low:
+                for piece in re.split(r"\s*:::\s*|;|,", val):
+                    piece = piece.strip()
+                    if piece:
+                        emails.append(piece)
+        if phones or emails:
+            entries.append((name, phones, emails))
+    return entries
+
+
+def read_contacts_from_csv(csv_path: Path) -> list[tuple[str, list[str], list[str]]]:
+    if not csv_path.exists() or not csv_path.is_file():
+        raise FileNotFoundError(f"CSV file not found: {csv_path}")
+    text = csv_path.read_text(encoding="utf-8", errors="replace")
+    return parse_csv_text(text)
+
+
+def read_contacts_from_windows_outlook() -> list[tuple[str, list[str], list[str]]]:
+    """Best-effort read of Classic Outlook Contacts on Windows via PowerShell COM."""
+    if not platform_bridge.is_windows():
+        return []
+    ps = (
+        "$ErrorActionPreference='Stop'\n"
+        "$ol = New-Object -ComObject Outlook.Application\n"
+        "$ns = $ol.GetNamespace('MAPI')\n"
+        "$folder = $ns.GetDefaultFolder(10)\n"
+        "$out = @()\n"
+        "foreach ($c in $folder.Items) {\n"
+        "  $nm = ([string]$c.FullName).Trim()\n"
+        "  if (-not $nm) { $nm = (([string]$c.FirstName) + ' ' + ([string]$c.LastName)).Trim() }\n"
+        "  if (-not $nm) { continue }\n"
+        "  $ph = @($c.MobileTelephoneNumber, $c.BusinessTelephoneNumber, $c.HomeTelephoneNumber, $c.PrimaryTelephoneNumber) | Where-Object { $_ }\n"
+        "  $em = @($c.Email1Address, $c.Email2Address) | Where-Object { $_ }\n"
+        "  if ($ph.Count -gt 0 -or $em.Count -gt 0) {\n"
+        "    $out += [pscustomobject]@{ name=$nm; phones=@($ph); emails=@($em) }\n"
+        "  }\n"
+        "}\n"
+        "$out | ConvertTo-Json -Depth 4 -Compress\n"
+    )
+    ok, stdout, stderr = platform_bridge._run_powershell(ps, timeout=15.0)
+    if not ok:
+        raise RuntimeError(f"Windows Outlook Contacts unavailable: {stderr}")
+    if not stdout:
+        return []
+    raw = json.loads(stdout)
+    if isinstance(raw, dict):
+        raw = [raw]
+    entries: list[tuple[str, list[str], list[str]]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        phones = [str(p) for p in (item.get("phones") or []) if p]
+        emails = [str(e) for e in (item.get("emails") or []) if e]
+        if name and (phones or emails):
+            entries.append((name, phones, emails))
+    return entries
+
+
+def find_windows_whatsapp_dirs() -> list[Path]:
+    """Locate Windows WhatsApp Desktop Store/UWP LocalState folders (read-only)."""
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if not local_app:
+        return []
+    pkgs = Path(local_app) / "Packages"
+    if not pkgs.is_dir():
+        return []
+    hits: list[Path] = []
+    for p in pkgs.iterdir():
+        if p.is_dir() and "whatsapp" in p.name.lower():
+            ls = p / "LocalState"
+            if ls.is_dir():
+                hits.append(ls)
+    return hits
 
 
 def read_contacts_from_macos() -> list[tuple[str, list[str], list[str]]]:
@@ -460,17 +580,34 @@ def sync_contacts(
             pass
 
     if vcf_path is not None:
-        raw_entries.extend(read_contacts_from_vcf(vcf_path))
-    elif not include_whatsapp:
-        raw_entries.extend(read_contacts_from_macos())
-    else:
-        try:
+        if vcf_path.suffix.lower() == ".csv":
+            raw_entries.extend(read_contacts_from_csv(vcf_path))
+        else:
+            raw_entries.extend(read_contacts_from_vcf(vcf_path))
+    elif platform_bridge.is_macos():
+        if not include_whatsapp:
             raw_entries.extend(read_contacts_from_macos())
+        else:
+            try:
+                raw_entries.extend(read_contacts_from_macos())
+            except Exception:
+                pass
+    elif platform_bridge.is_windows():
+        try:
+            raw_entries.extend(read_contacts_from_windows_outlook())
         except Exception:
-            pass
+            if not include_whatsapp:
+                raise
 
     if include_whatsapp:
-        raw_entries.extend(read_contacts_from_whatsapp_sqlite(shared_dir=whatsapp_dir))
+        if platform_bridge.is_windows() and whatsapp_dir == WHATSAPP_SHARED_DIR:
+            for win_dir in find_windows_whatsapp_dirs():
+                try:
+                    raw_entries.extend(read_contacts_from_whatsapp_sqlite(shared_dir=win_dir))
+                except Exception:
+                    pass
+        else:
+            raw_entries.extend(read_contacts_from_whatsapp_sqlite(shared_dir=whatsapp_dir))
 
     aliases = load_aliases(aliases_path)
     contacts = build_contacts_dict(raw_entries, aliases=aliases)
@@ -486,14 +623,15 @@ def sync_contacts(
 
 
 def main(argv: list[str] | None = None) -> int:
+    platform_bridge.configure_utf8_console()
     parser = argparse.ArgumentParser(
-        description="Sync contacts from a .vcf file, macOS Contacts, and/or WhatsApp Desktop into contacts.json."
+        description="Sync contacts from a .vcf/.csv file, macOS Contacts / Windows Outlook, and/or WhatsApp Desktop into contacts.json."
     )
     parser.add_argument(
         "vcf_file",
         nargs="?",
         default=None,
-        help="Optional path to a .vcf export. Omit to read directly from macOS Contacts via JXA.",
+        help="Optional path to a .vcf or Google/Outlook .csv export. Omit to read from macOS Contacts or Windows Outlook.",
     )
     parser.add_argument(
         "--whatsapp",

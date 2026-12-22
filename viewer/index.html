@@ -1314,9 +1314,28 @@
         <textarea class="mem-textarea" id="gpu-connect-input" style="min-height:68px;" placeholder="Paste jarvis-gpu://https://....trycloudflare.com|token|gemma4:26b from Colab Cell 3"></textarea>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="mem-btn" id="btn-gpu-connect" type="submit" style="flex:1;">Connect Cloud GPU</button>
-          <button class="mem-btn-danger" id="btn-gpu-disconnect" type="button">Use Local Mac</button>
+          <button class="mem-btn-danger" id="btn-gpu-disconnect" type="button">Use Local Model</button>
         </div>
         <div class="mem-status-note" id="gpu-action-status"></div>
+      </form>
+
+      <form id="imap-connect-form" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="mem-section-head"><span>Email Inbox Connector (Windows &amp; Mac · Gmail / Outlook IMAP)</span></div>
+        <select class="mem-select" id="imap-provider-select">
+          <option value="gmail" selected>Gmail (App Password)</option>
+          <option value="outlook">Outlook / Hotmail / Live</option>
+          <option value="icloud">iCloud Mail (App Password)</option>
+          <option value="yahoo">Yahoo Mail (App Password)</option>
+          <option value="custom">Custom IMAP Server</option>
+        </select>
+        <input class="mem-input" id="imap-host-input" type="text" placeholder="imap.example.com" style="display:none;" />
+        <input class="mem-input" id="imap-email-input" type="email" placeholder="you@gmail.com" autocomplete="off" />
+        <div style="display:flex;gap:8px;">
+          <input class="mem-input" id="imap-password-input" type="password" placeholder="App Password (stored locally only)" autocomplete="off" style="flex:1;" />
+          <button class="mem-btn" id="btn-imap-connect" type="submit">Connect Inbox</button>
+          <button class="mem-btn-danger" id="btn-imap-disconnect" type="button" style="display:none;">Disconnect</button>
+        </div>
+        <div class="mem-status-note" id="imap-action-status"></div>
       </form>
 
       <div class="gpu-help-box">
@@ -3600,11 +3619,25 @@
                 `Fallback Local Model: ${escapeHtml(data.local_model || '')}<br>` +
                 `${data.colab_error ? escapeHtml(data.colab_error) : 'Start Colab notebook and paste fresh jarvis-gpu:// string.'}`;
             } else {
+              const platLabel = String(data.platform || 'local').toUpperCase();
               gpuStatusBanner.innerHTML =
-                `<strong>LOCAL MAC MODE</strong><br>` +
+                `<strong>LOCAL MODE (${escapeHtml(platLabel)})</strong><br>` +
                 `Active Model: ${escapeHtml(data.active_model || data.local_model || '')}<br>` +
-                `Paste a Colab <code>jarvis-gpu://...</code> code below to upgrade to a 26B/31B Cloud GPU model.`;
+                `Pick a Cloud API key above or paste a Colab <code>jarvis-gpu://...</code> code below.`;
             }
+          }
+          if (data.mail_imap_status) {
+            const im = data.mail_imap_status;
+            const imStatusEl = document.getElementById('imap-action-status');
+            const imDiscBtn = document.getElementById('btn-imap-disconnect');
+            if (imStatusEl && !imStatusEl.dataset.busy) {
+              imStatusEl.textContent = im.configured
+                ? `Connected: ${im.label || im.provider} (${im.email})`
+                : (data.platform === 'macos'
+                    ? 'Optional on macOS (Apple Mail works automatically; connect IMAP to use Gmail/Outlook directly).'
+                    : 'Connect Gmail (App Password) or Outlook IMAP for 24h inbox briefings, search, and drafts.');
+            }
+            if (imDiscBtn) imDiscBtn.style.display = im.configured ? 'inline-flex' : 'none';
           }
         } catch (err) {
           if (gpuActionStatus) gpuActionStatus.textContent = `Status error: ${err.message}`;
@@ -3735,15 +3768,79 @@
       }
       if (btnGpuDisconnect) {
         btnGpuDisconnect.addEventListener('click', async () => {
-          if (gpuActionStatus) gpuActionStatus.textContent = 'Switching to local Mac model…';
+          if (gpuActionStatus) gpuActionStatus.textContent = 'Switching to local Ollama model…';
           try {
             const res = await fetch('/colab/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
             const data = await res.json();
-            if (gpuActionStatus) gpuActionStatus.textContent = data.message || 'Switched to local Mac model.';
+            if (gpuActionStatus) gpuActionStatus.textContent = data.message || 'Switched to local Ollama model.';
             refreshGpuStatus(false);
           } catch (err) {
             if (gpuActionStatus) gpuActionStatus.textContent = `Error: ${err.message}`;
           }
+        });
+      }
+      const imapConnectForm = document.getElementById('imap-connect-form');
+      const imapProviderSelect = document.getElementById('imap-provider-select');
+      const imapHostInput = document.getElementById('imap-host-input');
+      const imapEmailInput = document.getElementById('imap-email-input');
+      const imapPasswordInput = document.getElementById('imap-password-input');
+      const imapActionStatus = document.getElementById('imap-action-status');
+      const btnImapDisconnect = document.getElementById('btn-imap-disconnect');
+      if (imapProviderSelect && imapHostInput) {
+        const syncImapUI = () => {
+          imapHostInput.style.display = imapProviderSelect.value === 'custom' ? 'block' : 'none';
+        };
+        imapProviderSelect.addEventListener('change', syncImapUI);
+        syncImapUI();
+      }
+      if (imapConnectForm && imapEmailInput && imapPasswordInput) {
+        imapConnectForm.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const provider = (imapProviderSelect && imapProviderSelect.value) || 'gmail';
+          const emailVal = (imapEmailInput.value || '').trim();
+          const passVal = (imapPasswordInput.value || '').trim();
+          const hostVal = (imapHostInput && imapHostInput.value || '').trim();
+          if (!emailVal || !passVal) return;
+          if (imapActionStatus) {
+            imapActionStatus.dataset.busy = '1';
+            imapActionStatus.textContent = `Verifying ${provider.toUpperCase()} IMAP connection…`;
+          }
+          try {
+            const res = await fetch('/mail/imap/configure', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                provider,
+                email: emailVal,
+                password: passVal,
+                imap_host: provider === 'custom' ? hostVal : '',
+              }),
+            });
+            const data = await res.json();
+            if (imapActionStatus) {
+              delete imapActionStatus.dataset.busy;
+              imapActionStatus.textContent = (!res.ok || !data.ok)
+                ? (data.error || 'IMAP connection failed.')
+                : (data.message || `Connected ${emailVal}`);
+            }
+            if (res.ok && data.ok) {
+              imapPasswordInput.value = '';
+              refreshGpuStatus(false);
+            }
+          } catch (err) {
+            if (imapActionStatus) {
+              delete imapActionStatus.dataset.busy;
+              imapActionStatus.textContent = `Error: ${err.message}`;
+            }
+          }
+        });
+      }
+      if (btnImapDisconnect) {
+        btnImapDisconnect.addEventListener('click', async () => {
+          try {
+            await fetch('/mail/imap/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            refreshGpuStatus(false);
+          } catch (_) {}
         });
       }
       refreshGpuStatus(false);

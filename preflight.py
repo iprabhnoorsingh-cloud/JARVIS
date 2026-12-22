@@ -225,6 +225,12 @@ def check_no_keys_under_viewer() -> tuple[bool, str]:
 
 
 def main() -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if _stream is not None and hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     checks = [
         ("Server is up", check_server_up),
         ("Graph has > 0 nodes", check_graph_has_nodes),

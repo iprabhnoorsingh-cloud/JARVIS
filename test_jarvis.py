@@ -11,10 +11,14 @@ import json
 import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -1457,15 +1461,16 @@ class TestWhatsAppDraftAndConfirm(unittest.TestCase):
             self.assertIn(attr, script)
         self.assertIn("number -1728", script)
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            out_scpt = str(Path(tmpdir) / "wa_call.scpt")
-            proc = subprocess.run(
-                ["osacompile", "-o", out_scpt],
-                input=script,
-                text=True,
-                capture_output=True,
-            )
-            self.assertEqual(proc.returncode, 0, f"osacompile failed: {proc.stderr}")
+        if sys.platform == "darwin":
+            with tempfile.TemporaryDirectory() as tmpdir:
+                out_scpt = str(Path(tmpdir) / "wa_call.scpt")
+                proc = subprocess.run(
+                    ["osacompile", "-o", out_scpt],
+                    input=script,
+                    text=True,
+                    capture_output=True,
+                )
+                self.assertEqual(proc.returncode, 0, f"osacompile failed: {proc.stderr}")
 
     def test_whatsapp_natural_conversational_connectors_and_tell_guards(self) -> None:
         cases = [
@@ -2610,21 +2615,22 @@ class TestEmailAndWhatsAppBriefings(unittest.TestCase):
         mock_mail_12.assert_called_once_with(hours=12, max_scan=50)
 
     def test_applescripts_compile_empty_inbox_and_multi_account_ordering(self) -> None:
-        # 1. Both AppleScripts compile cleanly with osacompile and contain required safeguards
-        for script_name, script_src in [
-            ("MAIL_RECENT_APPLESCRIPT", server.MAIL_RECENT_APPLESCRIPT),
-            ("WHATSAPP_SIDEBAR_APPLESCRIPT", server.WHATSAPP_SIDEBAR_APPLESCRIPT),
-        ]:
-            with self.subTest(script=script_name):
-                with tempfile.NamedTemporaryFile(suffix=".scpt") as tmp:
-                    proc = subprocess.run(
-                        ["osacompile", "-o", tmp.name],
-                        input=script_src,
-                        text=True,
-                        capture_output=True,
-                        check=False,
-                    )
-                    self.assertEqual(proc.returncode, 0, f"{script_name} failed to compile: {proc.stderr}")
+        # 1. Both AppleScripts compile cleanly with osacompile (on macOS) and contain required safeguards
+        if sys.platform == "darwin":
+            for script_name, script_src in [
+                ("MAIL_RECENT_APPLESCRIPT", server.MAIL_RECENT_APPLESCRIPT),
+                ("WHATSAPP_SIDEBAR_APPLESCRIPT", server.WHATSAPP_SIDEBAR_APPLESCRIPT),
+            ]:
+                with self.subTest(script=script_name):
+                    with tempfile.NamedTemporaryFile(suffix=".scpt") as tmp:
+                        proc = subprocess.run(
+                            ["osacompile", "-o", tmp.name],
+                            input=script_src,
+                            text=True,
+                            capture_output=True,
+                            check=False,
+                        )
+                        self.assertEqual(proc.returncode, 0, f"{script_name} failed to compile: {proc.stderr}")
 
         self.assertIn("<<<JARVIS_MSG>>>", server.MAIL_RECENT_APPLESCRIPT)
         self.assertIn("<<<JARVIS_FLD>>>", server.MAIL_RECENT_APPLESCRIPT)
@@ -3167,16 +3173,17 @@ class TestEmailAndWhatsAppBriefings(unittest.TestCase):
         self.assertIn("on error", server.MAIL_RECENT_APPLESCRIPT)
 
     def test_targeted_email_search_found_not_found_and_read_it_followup(self) -> None:
-        # 1. MAIL_SEARCH_APPLESCRIPT compiles cleanly via osacompile
-        with tempfile.NamedTemporaryFile(suffix=".scpt") as tmp:
-            proc = subprocess.run(
-                ["osacompile", "-o", tmp.name],
-                input=server.MAIL_SEARCH_APPLESCRIPT,
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(proc.returncode, 0, f"MAIL_SEARCH_APPLESCRIPT failed: {proc.stderr}")
+        # 1. MAIL_SEARCH_APPLESCRIPT compiles cleanly via osacompile (on macOS)
+        if sys.platform == "darwin":
+            with tempfile.NamedTemporaryFile(suffix=".scpt") as tmp:
+                proc = subprocess.run(
+                    ["osacompile", "-o", tmp.name],
+                    input=server.MAIL_SEARCH_APPLESCRIPT,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, f"MAIL_SEARCH_APPLESCRIPT failed: {proc.stderr}")
         self.assertIn("ignoring case", server.MAIL_SEARCH_APPLESCRIPT)
         self.assertIn("on error", server.MAIL_SEARCH_APPLESCRIPT)
 
@@ -3859,8 +3866,11 @@ class TestSprint1PolicyAndReliability(unittest.TestCase):
         self.assertEqual(parsed, {"action": "whatsapp", "recipient": "Aayu", "message": "I am outside"})
 
         # 3. Model resolution: prefer qwen3.5:9b if installed, else gracefully fall back to dolphin3:8b
-        cfg = json.loads((Path(__file__).resolve().parent / "config.json").read_text(encoding="utf-8"))
-        local_cfg = cfg["brains"][cfg.get("boot_brain", "normal")]
+        cfg_file = Path(__file__).resolve().parent / "config.json"
+        if not cfg_file.is_file():
+            cfg_file = Path(__file__).resolve().parent / "config.example.json"
+        cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+        local_cfg = cfg["brains"]["normal"]
         preferred = local_cfg["preferred_models"]
         self.assertEqual(preferred[0], "qwen3.5:9b")
         self.assertIn("dolphin3:8b", preferred)
@@ -4962,8 +4972,9 @@ class TestSprint3BriefingsAndCommitments(unittest.TestCase):
         self.assertEqual(parsed_pl["Label"], "com.jarvis.morning-briefing")
         self.assertEqual(parsed_pl["StartCalendarInterval"], {"Hour": 8, "Minute": 15})
         self.assertFalse(parsed_pl["RunAtLoad"])
-        lint_proc = subprocess.run(["plutil", "-lint", str(plist_path)], capture_output=True, text=True)
-        self.assertEqual(lint_proc.returncode, 0, lint_proc.stdout + lint_proc.stderr)
+        if sys.platform == "darwin":
+            lint_proc = subprocess.run(["plutil", "-lint", str(plist_path)], capture_output=True, text=True)
+            self.assertEqual(lint_proc.returncode, 0, lint_proc.stdout + lint_proc.stderr)
 
     def test_sprint3_routing_non_hijacking_and_viewer_badges_footer(self) -> None:
         fixture_contacts = {
@@ -5403,6 +5414,7 @@ class TestSprint4MemoryAndStudy(unittest.TestCase):
 
 
 class TestJarvisAppBundle(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "macOS .app bundle verification runs on macOS")
     def test_macos_app_bundle_integrity_and_signing(self) -> None:
         import os
         import plistlib
@@ -6053,6 +6065,326 @@ class TestGeminiApiAndPersistentChatMemory(unittest.TestCase):
             finally:
                 with server.STATE.lock:
                     server.STATE.current_brain = prev_brain
+
+
+class TestCrossPlatformWindowsParity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.httpd = server.ReusableThreadingHTTPServer(("127.0.0.1", 0), server.JarvisHandler)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def _req(self, method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=data,
+            method=method,
+            headers={"Content-Type": "application/json"} if data is not None else {},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read().decode("utf-8"))
+
+    def test_requirements_and_windows_launcher_assets(self) -> None:
+        import briefings as briefings_mod
+        import struct
+
+        root = Path(__file__).resolve().parent
+        req_text = (root / "requirements.txt").read_text(encoding="utf-8")
+        for line in req_text.splitlines():
+            if line.strip().lower().startswith("pyobjc"):
+                self.assertIn(
+                    'sys_platform == "darwin"',
+                    line,
+                    f"macOS-only pyobjc package must be platform-gated for Windows: {line}",
+                )
+
+        # Verify multi-resolution Windows JARVIS.ico binary integrity
+        ico_path = root / "app" / "JARVIS.ico"
+        self.assertTrue(ico_path.is_file(), "Missing app/JARVIS.ico")
+        ico_bytes = ico_path.read_bytes()
+        reserved, img_type, count = struct.unpack("<HHH", ico_bytes[:6])
+        self.assertEqual(reserved, 0)
+        self.assertEqual(img_type, 1)
+        self.assertGreaterEqual(count, 4)
+
+        # Verify Windows installer & launcher files exist and contain expected commands
+        for fname in (
+            "setup_windows.bat",
+            "JARVIS.bat",
+            "JARVIS.vbs",
+            "scripts/launch_jarvis_windows.py",
+            "scripts/create_windows_shortcut.py",
+        ):
+            self.assertTrue((root / fname).is_file(), f"Missing Windows asset: {fname}")
+        self.assertIn("requirements.txt", (root / "setup_windows.bat").read_text(encoding="utf-8"))
+        self.assertIn("launch_jarvis_windows.py", (root / "JARVIS.vbs").read_text(encoding="utf-8"))
+
+        # Verify Windows Task Scheduler morning briefing template generator
+        with tempfile.TemporaryDirectory() as td:
+            ps_path = briefings_mod.write_windows_morning_task_script(hour=8, minute=30, output_dir=Path(td))
+            self.assertTrue(ps_path.is_file())
+            ps_txt = ps_path.read_text(encoding="utf-8")
+            self.assertIn("StartWhenAvailable", ps_txt)
+            self.assertIn("08:30", ps_txt)
+
+    def test_windows_reminders_calendar_undo_and_deadlines(self) -> None:
+        import platform_bridge
+        import policy as policy_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "win_state.db"
+            win_org = platform_bridge.LocalOrganizerStore(db_path)
+            win_pol = policy_mod.PolicyEngine(db_path)
+
+            with mock.patch.object(platform_bridge, "current_platform", return_value="windows"), \
+                 mock.patch.object(platform_bridge, "send_windows_toast", return_value=True), \
+                 mock.patch.object(server, "LOCAL_ORGANIZER", win_org), \
+                 mock.patch.object(server, "POLICY", win_pol):
+                # 1. Create Reminder -> list -> undo
+                with server.STATE.lock:
+                    server.PENDING_ACTION = {
+                        "type": "reminder",
+                        "title": "Submit OS Lab",
+                        "due_iso": "2026-12-23T06:00:00+05:30",
+                        "due_display": "tomorrow at 6:00 AM",
+                    }
+                    server.PENDING_ACTION_META = None
+                st, payload = server.execute_pending_action()
+                self.assertEqual(st, 200)
+                self.assertTrue(payload["executed"])
+                self.assertEqual(payload["backend"], "local_sqlite")
+                active_rems = server.fetch_incomplete_reminders()
+                self.assertEqual(len(active_rems), 1)
+                self.assertEqual(active_rems[0]["name"], "Submit OS Lab")
+
+                # Undo removes the local SQLite reminder cleanly
+                st_u, u_res = server.execute_undo_last_action()
+                self.assertEqual(st_u, 200)
+                self.assertTrue(u_res["undone"])
+                self.assertEqual(u_res["backend"], "local_sqlite")
+                self.assertEqual(server.fetch_incomplete_reminders(), [])
+
+                # 2. Create Calendar Event -> list -> undo
+                with server.STATE.lock:
+                    server.PENDING_ACTION = {
+                        "type": "calendar",
+                        "title": "Demo Call with Priya",
+                        "start_iso": "2026-12-23T15:00:00+05:30",
+                        "end_iso": "2026-12-23T15:30:00+05:30",
+                        "when_display": "Dec 23 at 3:00 PM",
+                    }
+                    server.PENDING_ACTION_META = None
+                with mock.patch.object(
+                    platform_bridge,
+                    "outlook_com_list_calendar_events",
+                    return_value={"ok": False, "events": [], "source": "outlook_com", "error": "not installed"},
+                ):
+                    st_c, c_res = server.execute_pending_action()
+                    self.assertEqual(st_c, 200)
+                    self.assertEqual(c_res["backend"], "local_sqlite")
+                    listed = server.fetch_calendar_events("2026-12-23T00:00:00+05:30", "2026-12-23T23:59:59+05:30")
+                    self.assertTrue(listed["ok"])
+                    self.assertEqual(len(listed["events"]), 1)
+                    self.assertEqual(listed["events"][0]["title"], "Demo Call with Priya")
+
+                    st_cu, cu_res = server.execute_undo_last_action()
+                    self.assertEqual(st_cu, 200)
+                    self.assertTrue(cu_res["undone"])
+                    listed_after = server.fetch_calendar_events("2026-12-23T00:00:00+05:30", "2026-12-23T23:59:59+05:30")
+                    self.assertEqual(listed_after["events"], [])
+
+                # 3. Study deadlines batch writes cleanly into local_sqlite on Windows
+                with server.STATE.lock:
+                    server.PENDING_ACTION = {
+                        "type": "study_deadlines_batch",
+                        "deadlines": [
+                            {"title": "Midterm Exam", "due_iso": "2026-12-28T09:00:00+05:30", "citation": "[syllabus.pdf, p. 2]"}
+                        ],
+                    }
+                    server.PENDING_ACTION_META = None
+                st_b, b_res = server.execute_pending_action()
+                self.assertEqual(st_b, 200)
+                self.assertEqual(b_res["created_count"], 1)
+                self.assertEqual(b_res["created"][0]["backend"], "local_sqlite")
+
+    def test_windows_imap_email_briefing_search_draft_and_security(self) -> None:
+        import email.message
+        import email.utils
+        import platform_bridge
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            cfg_path.write_text(json.dumps({"boot_brain": "normal", "brains": {}}), encoding="utf-8")
+
+            # Build fake RFC822 message from CodeAstra received 1 hour ago
+            now_rfc = email.utils.format_datetime(datetime.now(timezone.utc) - timedelta(hours=1))
+            msg = email.message.EmailMessage()
+            msg["From"] = "CodeAstra Team <hello@codeastra.in>"
+            msg["To"] = "student@gmail.com"
+            msg["Subject"] = "Shortlisted for CodeAstra Finals"
+            msg["Date"] = now_rfc
+            msg.set_content("Congrats! You are shortlisted for Round 2.")
+            raw_rfc = msg.as_bytes()
+
+            class FakeIMAP:
+                def __init__(self, *args, **kwargs) -> None:
+                    self.appended: list[tuple] = []
+
+                def login(self, user: str, pw: str):
+                    return ("OK", [b"Logged in"])
+
+                def select(self, mailbox: str = "INBOX", readonly: bool = False):
+                    return ("OK", [b"1"])
+
+                def search(self, charset, *criteria):
+                    return ("OK", [b"1"])
+
+                def fetch(self, msg_set: str, parts: str):
+                    if "HEADER.FIELDS" in parts:
+                        hdr = b"From: CodeAstra Team <hello@codeastra.in>\r\nSubject: Shortlisted for CodeAstra Finals\r\nDate: " + now_rfc.encode("utf-8") + b"\r\n\r\n"
+                        return ("OK", [(b"1 (FLAGS () BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {120}", hdr)])
+                    return ("OK", [(b"1 (FLAGS () BODY[] {200}", raw_rfc)])
+
+                def append(self, mailbox, flags, date_time, message_bytes):
+                    self.appended.append((mailbox, flags, message_bytes))
+                    return ("OK", [b"APPEND completed"])
+
+                def logout(self):
+                    return ("BYE", [b"Logout"])
+
+            fake_client = FakeIMAP()
+            with mock.patch.object(server, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(platform_bridge, "current_platform", return_value="windows"), \
+                 mock.patch("imaplib.IMAP4_SSL", return_value=fake_client):
+                # 1. Configure IMAP via HTTP API & confirm password never leaks
+                st, res = self._req(
+                    "POST",
+                    "/mail/imap/configure",
+                    {"provider": "gmail", "email": "student@gmail.com", "password": "abcd efgh ijkl mnop"},
+                )
+                self.assertEqual(st, 200, res)
+                self.assertTrue(res["ok"])
+
+                st_s, status_obj = self._req("GET", "/mail/imap/status")
+                self.assertEqual(st_s, 200)
+                self.assertTrue(status_obj["configured"])
+                self.assertEqual(status_obj["email"], "student@gmail.com")
+                self.assertNotIn("abcd efgh ijkl mnop", json.dumps(status_obj))
+
+                # 2. Fetch 24h inbox via server.fetch_recent_emails() on Windows
+                rec = server.fetch_recent_emails(hours=24, max_scan=10)
+                self.assertTrue(rec["ok"])
+                self.assertEqual(rec["source"], "imap")
+                self.assertEqual(len(rec["emails"]), 1)
+                self.assertIn("CodeAstra", rec["emails"][0]["subject"])
+
+                # 3. Spaced "Code Astra" matches "CodeAstra" over IMAP
+                srch = server.search_emails("Code Astra", max_scan=20, max_matches=5)
+                self.assertTrue(srch["ok"])
+                self.assertEqual(srch["source"], "imap")
+                self.assertEqual(len(srch["emails"]), 1)
+                self.assertIn("hello@codeastra.in", srch["emails"][0]["sender"])
+
+                # 4. Email draft appends \Draft via IMAP (never auto-sent)
+                with server.STATE.lock:
+                    server.PENDING_ACTION = {
+                        "type": "email",
+                        "to": "hello@codeastra.in",
+                        "name": "CodeAstra",
+                        "subject": "Confirming Round 2",
+                        "body": "Thanks, I will be there!",
+                    }
+                    server.PENDING_ACTION_META = None
+                st_d, d_res = server.execute_pending_action()
+                self.assertEqual(st_d, 200, d_res)
+                self.assertEqual(d_res["backend"], "imap_draft")
+                self.assertEqual(len(fake_client.appended), 1)
+                self.assertEqual(fake_client.appended[0][1], "\\Draft")
+
+    def test_windows_whatsapp_browser_trash_doctor_remotion_and_csv_contacts(self) -> None:
+        import creator_studio
+        import platform_bridge
+        import remotion_renderer
+        import sync_contacts
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Google/Outlook CSV contact import
+            csv_sample = (
+                "First Name,Last Name,Mobile Phone,E-mail Address\n"
+                "Aarav,Verma,98765 43210,aarav@example.com\n"
+                "Priya,Nair,+91-91234-56789,priya@example.com\n"
+            )
+            parsed_csv = sync_contacts.parse_csv_text(csv_sample)
+            built = sync_contacts.build_contacts_dict(parsed_csv)
+            self.assertIn("aarav verma", built)
+            self.assertEqual(built["aarav verma"]["phone"], "919876543210")
+            self.assertEqual(built["aarav verma"]["email"], "aarav@example.com")
+            self.assertEqual(built["priya nair"]["phone"], "919123456789")
+
+            # 2. Windows path escaping for ffmpeg subtitles filter
+            esc = creator_studio._escape_ffmpeg_subtitles_path(Path(td) / "sub.srt")
+            self.assertNotIn("\\s", esc)
+
+            # 3. Windows browser open, Trash fallback, WhatsApp send/call/sidebar, and Permission Doctor
+            dummy_file = Path(td) / "note_to_undo.md"
+            dummy_file.write_text("hello", encoding="utf-8")
+
+            with mock.patch.object(platform_bridge, "current_platform", return_value="windows"), \
+                 mock.patch.object(platform_bridge, "open_url_cross_platform", return_value=(True, "")) as mock_open, \
+                 mock.patch.object(platform_bridge, "_move_to_windows_recycle_bin", return_value=False), \
+                 mock.patch.object(Path, "home", return_value=Path(td)), \
+                 mock.patch.object(platform_bridge, "_run_powershell", return_value=(True, "SENT", "")), \
+                 mock.patch.object(server, "fetch_installed_ollama_models", return_value=["dolphin3:8b"]):
+                # Open Google in browser
+                g_res = server.open_google_in_browser("Python docs")
+                self.assertTrue(g_res["ok"])
+                mock_open.assert_called()
+
+                # Soft delete into Recycle Bin / .jarvis_trash (never osascript)
+                dest = server.move_file_to_macos_trash(dummy_file)
+                self.assertIn(".jarvis_trash", dest)
+                self.assertFalse(dummy_file.exists())
+
+                # Windows WhatsApp send
+                with server.STATE.lock:
+                    server.PENDING_ACTION = {"type": "whatsapp", "name": "Aarav", "phone": "919876543210", "text": "On my way"}
+                    server.PENDING_ACTION_META = None
+                st_w, w_res = server.execute_pending_action()
+                self.assertEqual(st_w, 200)
+                self.assertTrue(w_res["executed"])
+                self.assertEqual(w_res["backend"], "windows_whatsapp")
+
+                # Windows Permission Doctor runs zero macOS osascript probes
+                with mock.patch.object(server, "_probe_osascript_access", side_effect=AssertionError("osascript called on Windows!")):
+                    doc = server.run_permission_doctor()
+                self.assertEqual(doc.get("platform"), "windows")
+                check_ids = {c["id"] for c in doc["checks"]}
+                self.assertIn("local_organizer", check_ids)
+                self.assertIn("email_imap", check_ids)
+                self.assertIn("whatsapp_desktop", check_ids)
+
+            # 4. Windows remotion_renderer _build_env leaves Windows PATH untouched & finds npx.cmd
+            with mock.patch.object(platform_bridge, "current_platform", return_value="windows"), \
+                 mock.patch.dict("os.environ", {"PATH": r"C:\Windows\System32;C:\Program Files\nodejs"}, clear=False), \
+                 mock.patch("shutil.which", side_effect=lambda n: r"C:\Program Files\nodejs\npx.cmd" if n == "npx.cmd" else None):
+                self.assertEqual(remotion_renderer._find_bin("npx"), r"C:\Program Files\nodejs\npx.cmd")
+                self.assertNotIn("/opt/homebrew/bin:", remotion_renderer._build_env().get("PATH", ""))
+
+        # 5. Viewer HUD contains IMAP connector and preserves single speechSynthesis.speak( gate
+        html = (Path(__file__).resolve().parent / "viewer" / "index.html").read_text(encoding="utf-8")
+        for token in ("#imap-connect-form", "/mail/imap/configure", "imap-provider-select"):
+            self.assertIn(token.lstrip("#"), html)
+        self.assertEqual(len(re.findall(r"speechSynthesis\.speak\s*\(", html)), 1)
 
 
 if __name__ == "__main__":

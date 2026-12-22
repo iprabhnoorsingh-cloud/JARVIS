@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import shutil
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -313,9 +314,41 @@ def build_icns(output_icns: Path) -> Path:
     return output_icns
 
 
+def build_ico(output_ico: Path) -> Path:
+    """Build a multi-resolution Windows JARVIS.ico (16/32/48/64/128/256px PNG frames)."""
+    output_ico.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="jarvis_ico_") as td:
+        tmp = Path(td)
+        master_png = render_master_png(tmp / "master_1024.png", size=1024)
+        frames: list[tuple[int, bytes]] = []
+        for px in (16, 32, 48, 64, 128, 256):
+            dest = tmp / f"ico_{px}.png"
+            subprocess.run(
+                ["/usr/bin/sips", "-z", str(px), str(px), str(master_png), "--out", str(dest)],
+                check=True,
+                capture_output=True,
+            )
+            frames.append((px, dest.read_bytes()))
+
+        header = struct.pack("<HHH", 0, 1, len(frames))
+        offset = 6 + 16 * len(frames)
+        entries = bytearray()
+        payload = bytearray()
+        for px, png_bytes in frames:
+            dim = 0 if px >= 256 else px
+            entries += struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(png_bytes), offset)
+            payload += png_bytes
+            offset += len(png_bytes)
+        output_ico.write_bytes(header + bytes(entries) + bytes(payload))
+    return output_ico
+
+
 if __name__ == "__main__":
     import sys
 
     dest = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent / "AppIcon.icns"
-    out = build_icns(dest)
+    if dest.suffix.lower() == ".ico":
+        out = build_ico(dest)
+    else:
+        out = build_icns(dest)
     print(f"Generated {out} ({out.stat().st_size} bytes)")

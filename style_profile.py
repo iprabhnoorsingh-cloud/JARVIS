@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import mail_store
+import platform_bridge
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_PROFILE_PATH = PROJECT_ROOT / "style_profiles.json"
@@ -455,17 +456,33 @@ def extract_style_profiles(
     if sent_messages is not None:
         raw_messages = list(sent_messages)[: max(1, min(int(limit), 50))]
     else:
-        sq = mail_store.fetch_sent_emails_sqlite(limit=limit, mail_root=mail_root, db_path=db_path)
-        if sq.get("ok") and sq.get("emails"):
-            raw_messages = list(sq["emails"])
-            source_used = "sqlite_sent"
-        else:
-            ap = fetch_sent_emails_applescript(limit=limit)
-            if ap.get("ok") and ap.get("emails"):
-                raw_messages = list(ap["emails"])
-                source_used = "applescript_sent"
+        if platform_bridge.is_macos():
+            sq = mail_store.fetch_sent_emails_sqlite(limit=limit, mail_root=mail_root, db_path=db_path)
+            if sq.get("ok") and sq.get("emails"):
+                raw_messages = list(sq["emails"])
+                source_used = "sqlite_sent"
             else:
-                source_used = "defaults"
+                ap = fetch_sent_emails_applescript(limit=limit)
+                if ap.get("ok") and ap.get("emails"):
+                    raw_messages = list(ap["emails"])
+                    source_used = "applescript_sent"
+        if not raw_messages:
+            try:
+                cfg_path = PROJECT_ROOT / "config.json"
+                imap_cfg = (
+                    platform_bridge.get_imap_config(json.loads(cfg_path.read_text(encoding="utf-8")))
+                    if cfg_path.is_file()
+                    else None
+                )
+            except Exception:
+                imap_cfg = None
+            if imap_cfg:
+                im = platform_bridge.fetch_sent_emails_imap(imap_cfg, limit=limit)
+                if im.get("ok") and im.get("emails"):
+                    raw_messages = list(im["emails"])
+                    source_used = "imap_sent"
+        if not raw_messages:
+            source_used = "defaults"
 
     buckets: dict[str, list[str]] = {
         "casual_team": [],

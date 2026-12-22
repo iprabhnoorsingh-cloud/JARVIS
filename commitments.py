@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import mail_store
+import platform_bridge
 import style_profile
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -686,21 +687,39 @@ def scan_commitments(
     except Exception as exc:
         sources_not_checked.append({"source": "Apple Mail Inbox", "reason": str(exc)})
 
-    # 2. Fetch Sent emails (SQLite first, AppleScript Sent fallback)
+    # 2. Fetch Sent emails (SQLite -> AppleScript on macOS; IMAP fallback cross-platform)
     try:
         if sent_fetcher is not None:
             s_res = sent_fetcher(limit=40)
-        else:
+        elif platform_bridge.is_macos():
             s_res = mail_store.fetch_sent_emails_sqlite(limit=40)
             if not s_res.get("ok") or s_res.get("fallback_needed"):
                 s_res = fetch_sent_emails_with_meta_applescript(limit=40)
+            if not s_res.get("ok"):
+                try:
+                    cfg_path = PROJECT_ROOT / "config.json"
+                    imap_cfg = platform_bridge.get_imap_config(json.loads(cfg_path.read_text(encoding="utf-8"))) if cfg_path.is_file() else None
+                except Exception:
+                    imap_cfg = None
+                if imap_cfg:
+                    s_res = platform_bridge.fetch_sent_emails_imap(imap_cfg, limit=40)
+        else:
+            try:
+                cfg_path = PROJECT_ROOT / "config.json"
+                imap_cfg = platform_bridge.get_imap_config(json.loads(cfg_path.read_text(encoding="utf-8"))) if cfg_path.is_file() else None
+            except Exception:
+                imap_cfg = None
+            if imap_cfg:
+                s_res = platform_bridge.fetch_sent_emails_imap(imap_cfg, limit=40)
+            else:
+                s_res = {"ok": False, "emails": [], "source": "imap", "error": "Connect Gmail/Outlook IMAP in JARVIS to scan Sent commitments."}
         if s_res.get("ok"):
             sent_emails = list(s_res.get("emails") or [])
-            sources_checked.append(f"Apple Mail Sent ({s_res.get('source', 'mail')})")
+            sources_checked.append(f"Mail Sent ({s_res.get('source', 'mail')})")
         else:
-            sources_not_checked.append({"source": "Apple Mail Sent", "reason": str(s_res.get("error") or "unavailable")})
+            sources_not_checked.append({"source": "Mail Sent", "reason": str(s_res.get("error") or "unavailable")})
     except Exception as exc:
-        sources_not_checked.append({"source": "Apple Mail Sent", "reason": str(exc)})
+        sources_not_checked.append({"source": "Mail Sent", "reason": str(exc)})
 
     # 3. Optional WhatsApp sidebar snippets
     if whatsapp_fetcher is not None:

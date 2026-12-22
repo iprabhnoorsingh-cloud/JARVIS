@@ -800,4 +800,36 @@ def write_launchd_morning_plist(
     return plist_path
 
 
+def write_windows_morning_task_script(
+    hour: int = 8,
+    minute: int = 0,
+    output_dir: Path | str | None = None,
+    server_url: str = "http://127.0.0.1:4700/briefing/morning?scheduled=1",
+) -> Path:
+    """
+    Generate a Windows Task Scheduler PowerShell registration script template
+    using `-StartWhenAvailable` (Windows equivalent of macOS LaunchAgent wake-from-sleep catch-up).
+    Saves inside ./scripts/register_morning_briefing_windows.ps1 and NEVER auto-registers.
+    """
+    safe_hour = max(0, min(int(hour), 23))
+    safe_minute = max(0, min(int(minute), 59))
+    target_dir = Path(output_dir) if output_dir is not None else DEFAULT_SCRIPTS_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+    ps_path = target_dir / "register_morning_briefing_windows.ps1"
+    hhmm = f"{safe_hour:02d}:{safe_minute:02d}"
+    script_text = (
+        "# Register JARVIS Morning Briefing in Windows Task Scheduler (run manually in PowerShell)\n"
+        "$TaskName = 'JARVIS-Morning-Briefing'\n"
+        f"$Url = '{server_url}'\n"
+        "$Action = New-ScheduledTaskAction -Execute 'powershell.exe' "
+        "-Argument \"-NoProfile -WindowStyle Hidden -Command `\"try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri '$Url' | Out-Null } catch {}`\"\"\n"
+        f"$Trigger = New-ScheduledTaskTrigger -Daily -At '{hhmm}'\n"
+        "$Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries\n"
+        "Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Force\n"
+        "Write-Host \"Registered Windows scheduled task '$TaskName' for $hhmm daily (catches up on wake from sleep).\"\n"
+    )
+    ps_path.write_text(script_text, encoding="utf-8")
+    return ps_path
+
+
 DEFAULT_BRIEFING_STATE = BriefingStateStore()

@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import style_profile
+import platform_bridge
 import remotion_renderer
 
 try:
@@ -70,17 +71,8 @@ def _now_iso() -> str:
 
 
 def find_ffmpeg_binaries() -> tuple[str | None, str | None]:
-    """Locate ffmpeg and ffprobe across PATH and standard Homebrew prefixes."""
-    def _find(name: str) -> str | None:
-        hit = shutil.which(name)
-        if hit:
-            return hit
-        for cand in (f"/opt/homebrew/bin/{name}", f"/usr/local/bin/{name}", f"/usr/bin/{name}"):
-            if os.path.isfile(cand) and os.access(cand, os.X_OK):
-                return cand
-        return None
-
-    return _find("ffmpeg"), _find("ffprobe")
+    """Locate ffmpeg and ffprobe cleanly across macOS/Homebrew, Windows (.exe), and Linux."""
+    return platform_bridge.find_cli_binary("ffmpeg"), platform_bridge.find_cli_binary("ffprobe")
 
 
 def _slugify(text: str, max_len: int = 44) -> str:
@@ -164,9 +156,9 @@ def build_srt_from_scenes(
 
 
 def _escape_ffmpeg_subtitles_path(path: Path) -> str:
-    """Escape a filesystem path for ffmpeg's libass subtitles filter argument."""
-    raw = str(path.resolve())
-    return raw.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace("[", "\\[").replace("]", "\\]")
+    """Escape a filesystem path (macOS, Windows C:\\..., Linux) for ffmpeg's libass subtitles filter."""
+    raw = str(path.resolve()).replace("\\", "/")
+    return raw.replace(":", "\\:").replace("'", "\\'").replace("[", "\\[").replace("]", "\\]")
 
 
 def _ffmpeg_has_filter(ffmpeg_bin: str, filter_name: str) -> bool:
@@ -978,44 +970,76 @@ class CreatorStudio:
                 rem_res["srt_path"] = str(srt_path)
                 return rem_res
 
-            # Fallback Mode B2 (if Remotion node_modules unavailable): macOS `say` + ffmpeg waveform + Cocoa captions
+            # Fallback Mode B2 (if Remotion node_modules unavailable): OS TTS (edge-tts / Windows SAPI / macOS say) + ffmpeg waveform
             with tempfile.TemporaryDirectory(prefix="jarvis_reel_") as td:
                 tmp = Path(td)
                 aiff_path = tmp / "voice.aiff"
+                raw_mp3 = tmp / "voice.mp3"
                 wav_path = tmp / "voice.wav"
 
-                say_bin = shutil.which("say") or "/usr/bin/say"
-                if not os.path.isfile(say_bin):
-                    return {"ok": False, "error": "macOS `say` binary not found for local voiceover."}
+                audio_source: Path | None = None
+                # 1. Try cross-platform edge-tts / Windows SAPI / macOS say via remotion_renderer helper
+                if platform_bridge.is_windows():
+                    try:
+                        tts_fallback = remotion_renderer.synthesize_neural_voiceover(
+                            narration,
+                            raw_mp3,
+                            voice=remotion_renderer.DEFAULT_VOICE,
+                        )
+                        if tts_fallback.get("ok") and raw_mp3.is_file():
+                            audio_source = raw_mp3
+                    except Exception:
+                        sapi_ok, sapi_err = platform_bridge.synthesize_windows_sapi_wav(narration, wav_path)
+                        if not sapi_ok:
+                            return {"ok": False, "error": f"Windows voiceover synthesis failed: {sapi_err}"}
+                        audio_source = wav_path
+                else:
+                    say_bin = shutil.which("say") or "/usr/bin/say"
+                    if os.path.isfile(say_bin):
+                        say_proc = subprocess.run(
+                            [say_bin, "-v", voice, "-r", "185", "-o", str(aiff_path), narration],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            timeout=90,
+                        )
+                        if say_proc.returncode != 0:
+                            say_proc = subprocess.run(
+                                [say_bin, "-r", "185", "-o", str(aiff_path), narration],
+                                capture_output=True,
+                                text=True,
+                                check=False,
+                                timeout=90,
+                            )
+                            if say_proc.returncode != 0:
+                                return {"ok": False, "error": f"macOS voiceover synthesis failed: {say_proc.stderr}"}
+                        audio_source = aiff_path
+                    else:
+                        try:
+                            tts_fallback = remotion_renderer.synthesize_neural_voiceover(
+                                narration,
+                                raw_mp3,
+                                voice=remotion_renderer.DEFAULT_VOICE,
+                            )
+                            if tts_fallback.get("ok") and raw_mp3.is_file():
+                                audio_source = raw_mp3
+                        except Exception as exc:
+                            return {"ok": False, "error": f"Offline voiceover TTS unavailable: {exc}"}
 
-                say_proc = subprocess.run(
-                    [say_bin, "-v", voice, "-r", "185", "-o", str(aiff_path), narration],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=90,
-                )
-                if say_proc.returncode != 0:
-                    say_proc = subprocess.run(
-                        [say_bin, "-r", "185", "-o", str(aiff_path), narration],
+                if audio_source is None:
+                    return {"ok": False, "error": "Could not synthesize local voiceover audio."}
+
+                # Convert synthesized audio -> clean 44.1kHz stereo WAV
+                if audio_source != wav_path:
+                    conv = subprocess.run(
+                        [ffmpeg_bin, "-y", "-i", str(audio_source), "-ar", "44100", "-ac", "2", str(wav_path)],
                         capture_output=True,
                         text=True,
                         check=False,
-                        timeout=90,
+                        timeout=60,
                     )
-                    if say_proc.returncode != 0:
-                        return {"ok": False, "error": f"macOS voiceover synthesis failed: {say_proc.stderr}"}
-
-                # Convert AIFF -> clean 44.1kHz stereo WAV
-                conv = subprocess.run(
-                    [ffmpeg_bin, "-y", "-i", str(aiff_path), "-ar", "44100", "-ac", "2", str(wav_path)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=60,
-                )
-                if conv.returncode != 0:
-                    return {"ok": False, "error": f"Audio conversion failed: {(conv.stderr or '')[-250:]}"}
+                    if conv.returncode != 0:
+                        return {"ok": False, "error": f"Audio conversion failed: {(conv.stderr or '')[-250:]}"}
 
                 audio_dur = _probe_duration_seconds(ffprobe_bin, wav_path) or 20.0
                 final_dur = min(float(max_duration_sec), max(3.0, audio_dur + 0.6))
