@@ -1547,101 +1547,80 @@ ACCESSIBILITY_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 
-WHATSAPP_SEND_APPLESCRIPT = """
-on isSendMenuItem(itemName)
-  ignoring case
-    set t to (itemName as text)
-    if (length of t) <= 16 and ((t is "Send") or (t ends with "Send")) then
-      if (t does not contain "voice") and (t does not contain "audio") and (t does not contain "resend") and (t does not contain "forward") then
-        return true
-      end if
-    end if
-  end ignoring
-  return false
-end isSendMenuItem
+_WHATSAPP_SEND_SWIFT_SRC = PROJECT_ROOT / "scripts" / "whatsapp_send_macos.swift"
+_WHATSAPP_SEND_HELPER_BIN = Path.home() / "Library" / "Caches" / "JARVIS" / "jarvis_wa_send"
 
-on clickSendInOpenChatMenu(mbi)
-  tell application "System Events"
-    repeat with mi in (every menu item of menu 1 of mbi)
-      set itemName to ""
-      set isEnabled to false
-      try
-        set v to name of mi
-        if v is not missing value then set itemName to (v as text)
-      end try
-      try
-        set isEnabled to (enabled of mi)
-      end try
-      if isEnabled and my isSendMenuItem(itemName) then
-        click mi
-        return true
-      end if
-    end repeat
-  end tell
-  return false
-end clickSendInOpenChatMenu
 
--- Wait briefly for whatsapp://send?... to wake WhatsApp, open the chat, and populate the draft
+def ensure_macos_whatsapp_send_helper() -> Path | None:
+    """Compile scripts/whatsapp_send_macos.swift once to ~/Library/Caches/JARVIS/jarvis_wa_send (<0.15s send)."""
+    if not platform_bridge.is_macos() or not _WHATSAPP_SEND_SWIFT_SRC.is_file():
+        return None
+    swiftc = Path("/usr/bin/swiftc")
+    if not swiftc.is_file():
+        return None
+    try:
+        if (
+            _WHATSAPP_SEND_HELPER_BIN.is_file()
+            and os.access(_WHATSAPP_SEND_HELPER_BIN, os.X_OK)
+            and _WHATSAPP_SEND_HELPER_BIN.stat().st_mtime >= _WHATSAPP_SEND_SWIFT_SRC.stat().st_mtime
+        ):
+            return _WHATSAPP_SEND_HELPER_BIN
+        _WHATSAPP_SEND_HELPER_BIN.parent.mkdir(parents=True, exist_ok=True)
+        tmp_bin = _WHATSAPP_SEND_HELPER_BIN.with_suffix(".tmp")
+        proc = subprocess.run(
+            [
+                str(swiftc),
+                "-O",
+                "-framework",
+                "Cocoa",
+                "-framework",
+                "ApplicationServices",
+                str(_WHATSAPP_SEND_SWIFT_SRC),
+                "-o",
+                str(tmp_bin),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode == 0 and tmp_bin.is_file():
+            os.chmod(tmp_bin, 0o755)
+            os.replace(tmp_bin, _WHATSAPP_SEND_HELPER_BIN)
+            return _WHATSAPP_SEND_HELPER_BIN
+    except Exception:
+        pass
+    return None
+
+
+_ESCAPED_WA_SWIFT_SRC = str(_WHATSAPP_SEND_SWIFT_SRC).replace("\\", "\\\\").replace('"', '\\"')
+
+WHATSAPP_SEND_APPLESCRIPT = f"""
+-- Wait briefly for whatsapp://send?... to wake WhatsApp, open the target chat, and populate the draft
 delay 1.2
 tell application "WhatsApp" to activate
 delay 0.25
-tell application "System Events"
-  repeat 16 times
-    if exists process "WhatsApp" then
-      tell process "WhatsApp"
-        set frontmost to true
-        if (count of windows) > 0 then exit repeat
-      end tell
-    end if
-    delay 0.25
-  end repeat
-end tell
 
--- Fast Pass 1 (<1s, ZERO slow entire-contents tree traversal on WhatsApp Catalyst):
--- Open the "‎Chat" menu bar item (using `contains` for WhatsApp Catalyst's invisible U+200E prefix)
--- and click "‎Send" as soon as it becomes enabled (enabled flips true once the draft text populates).
+-- Fast Pass 1 (<0.2s compiled native Swift ApplicationServices helper):
+-- Finds exact AXIdentifier "ChatBar_SendButton" (never touches slow entire-contents AppleScript scans
+-- and never opens WhatsApp's "Chat -> Send >" attachment submenu), triggers AXPress / exact-bounds click,
+-- and verifies ChatBar_ComposerTextView cleared.
+set helperBin to (POSIX path of (path to home folder)) & "Library/Caches/JARVIS/jarvis_wa_send"
+set swiftSrc to "{_ESCAPED_WA_SWIFT_SRC}"
 set sentOK to false
 try
-  tell application "System Events"
-    tell process "WhatsApp"
-      set chatMenu to missing value
-      repeat with mbi in (every menu bar item of menu bar 1)
-        set mbiName to ""
-        try
-          set v to name of mbi
-          if v is not missing value then set mbiName to (v as text)
-        end try
-        ignoring case
-          if mbiName contains "chat" then
-            set chatMenu to mbi
-            exit repeat
-          end if
-        end ignoring
-      end repeat
-
-      if chatMenu is not missing value then
-        repeat 8 times
-          set frontmost to true
-          click chatMenu
-          delay 0.2
-          if my clickSendInOpenChatMenu(chatMenu) then
-            set sentOK to true
-            exit repeat
-          end if
-          -- Draft not populated yet: close menu cleanly and retry shortly
-          key code 53
-          delay 0.4
-        end repeat
-      end if
-    end tell
-  end tell
+  set shCmd to "if [ -x " & quoted form of helperBin & " ]; then " & quoted form of helperBin & "; elif [ -f " & quoted form of swiftSrc & " ] && [ -x /usr/bin/swift ]; then /usr/bin/swift " & quoted form of swiftSrc & "; else echo NO_HELPER; fi"
+  set outText to do shell script shCmd
+  if outText starts with "SENT:" then
+    set sentOK to true
+  end if
 on error errMsg number errNum
-  if errNum is -1719 or errNum is -25211 or errNum is -1002 or errMsg contains "assistive" or errMsg contains "not allowed" then
-    error errMsg number errNum
+  if errMsg contains "NOT_TRUSTED" or errNum is -1719 or errNum is -25211 or errNum is -1002 or errMsg contains "assistive" or errMsg contains "not allowed" then
+    error "osascript is not allowed assistive access." number -1719
   end if
 end try
 
--- Pass 2 (instant Return fallback if Chat -> Send menu item was unavailable, e.g. non-English locale)
+-- Pass 2 (instant Return fallback if native helper was unavailable)
 if not sentOK then
   tell application "WhatsApp" to activate
   delay 0.35
@@ -12952,6 +12931,8 @@ def main() -> None:
     platform_bridge.configure_utf8_console()
     if not VIEWER_DIR.exists():
         raise SystemExit(f"Viewer directory missing: {VIEWER_DIR}")
+    if platform_bridge.is_macos():
+        threading.Thread(target=ensure_macos_whatsapp_send_helper, daemon=True).start()
     brain_name, brain_entry = STATE.get_active_brain()
     server = ReusableThreadingHTTPServer((HOST, PORT), JarvisHandler)
     print(f"[jarvis] Serving ONLY {VIEWER_DIR} on http://{HOST}:{PORT}", flush=True)

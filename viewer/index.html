@@ -2284,6 +2284,9 @@
         : 'en-US';
       let consecutiveSpeechErrors = 0;
       let wakeHintTimer = null;
+      let reviveMicTimer = null;
+      let idleMicRefreshTimer = null;
+      let lastSpeechActivityAt = Date.now();
 
       let speechBuffer = '';
       let finishTimer = null;
@@ -2496,6 +2499,9 @@
             if (!isThinking) {
               setVoiceStatus(isListening ? 'listening' : 'idle');
             }
+            // Revive Chromium Web Speech stream after TTS finishes (macOS Chrome often
+            // silences continuous recognition across TTS playback or app-focus switches).
+            reviveHandsFreeMic(320);
           };
 
           clearInterval(speechKeepaliveTimer);
@@ -2724,13 +2730,16 @@
         rec.onstart = () => {
           isListening = true;
           consecutiveSpeechErrors = 0;
+          lastSpeechActivityAt = Date.now();
           updateListeningButtons();
           if (!isThinking && !isSpeaking) {
             setVoiceStatus('listening');
           }
+          scheduleIdleMicRefresh();
         };
 
         rec.onspeechstart = () => {
+          lastSpeechActivityAt = Date.now();
           if (!isThinking && !isSpeaking && !handsFree) {
             setVoiceStatus('listening', 'Hearing your voice…');
           }
@@ -2738,6 +2747,7 @@
 
         rec.onresult = (event) => {
           consecutiveSpeechErrors = 0;
+          lastSpeechActivityAt = Date.now();
           let finalChunk = '';
           let interimChunk = '';
 
@@ -2912,9 +2922,41 @@
         }
       }
 
+      function scheduleIdleMicRefresh() {
+        clearTimeout(idleMicRefreshTimer);
+        idleMicRefreshTimer = null;
+        if (!handsFree || manualStopRequested) return;
+        // Google's Chrome Web Speech stream silently goes deaf after ~60s idle without firing onend;
+        // proactively recycle it cleanly every 45s when idle so Hands-Free stays responsive all day.
+        idleMicRefreshTimer = setTimeout(() => {
+          if (!handsFree || manualStopRequested) return;
+          if (isThinking || isSpeaking || speechBuffer) {
+            scheduleIdleMicRefresh();
+            return;
+          }
+          if ((Date.now() - lastSpeechActivityAt) >= 40000) {
+            reviveHandsFreeMic(150);
+          } else {
+            scheduleIdleMicRefresh();
+          }
+        }, 45000);
+      }
+
+      function reviveHandsFreeMic(delayMs = 300) {
+        if (!handsFree || manualStopRequested || !SpeechRecognitionCtor) return;
+        clearTimeout(reviveMicTimer);
+        reviveMicTimer = setTimeout(() => {
+          if (!handsFree || manualStopRequested || isThinking || isSpeaking) return;
+          resetRecognitionInstance();
+          startRecognition();
+        }, delayMs);
+      }
+
       function stopRecognition() {
         manualStopRequested = true;
         clearTimeout(restartTimer);
+        clearTimeout(reviveMicTimer);
+        clearTimeout(idleMicRefreshTimer);
         if (recognition && isListening) {
           try {
             recognition.stop();
@@ -2925,6 +2967,18 @@
         isListening = false;
         updateListeningButtons();
       }
+
+      // Automatically revive Hands-Free mic whenever returning from WhatsApp or another app
+      window.addEventListener('focus', () => {
+        if (handsFree && !manualStopRequested && !isThinking && !isSpeaking) {
+          reviveHandsFreeMic(220);
+        }
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && handsFree && !manualStopRequested && !isThinking && !isSpeaking) {
+          reviveHandsFreeMic(220);
+        }
+      });
 
       if (!SpeechRecognitionCtor) {
         btnMic.disabled = true;
@@ -3244,6 +3298,7 @@
           speak(replyLine);
           if (IS_MUTED || !('speechSynthesis' in window)) {
             setVoiceStatus(isListening ? 'listening' : 'idle');
+            reviveHandsFreeMic(350);
           }
         } catch (err) {
           isThinking = false;

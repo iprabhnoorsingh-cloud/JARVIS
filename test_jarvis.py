@@ -1480,9 +1480,15 @@ class TestWhatsAppDraftAndConfirm(unittest.TestCase):
                     capture_output=True,
                 )
                 self.assertEqual(proc_send.returncode, 0, f"WHATSAPP_SEND_APPLESCRIPT osacompile failed: {proc_send.stderr}")
-                self.assertIn("clickSendInOpenChatMenu", server.WHATSAPP_SEND_APPLESCRIPT)
-                self.assertIn("isSendMenuItem", server.WHATSAPP_SEND_APPLESCRIPT)
+                self.assertIn("jarvis_wa_send", server.WHATSAPP_SEND_APPLESCRIPT)
+                self.assertIn("whatsapp_send_macos.swift", server.WHATSAPP_SEND_APPLESCRIPT)
                 self.assertNotIn("entire contents of window", server.WHATSAPP_SEND_APPLESCRIPT)
+                self.assertNotIn("clickSendInOpenChatMenu", server.WHATSAPP_SEND_APPLESCRIPT)
+                swift_helper = Path(__file__).resolve().parent / "scripts" / "whatsapp_send_macos.swift"
+                self.assertTrue(swift_helper.is_file())
+                swift_src = swift_helper.read_text(encoding="utf-8")
+                self.assertIn("ChatBar_SendButton", swift_src)
+                self.assertIn("ChatBar_ComposerTextView", swift_src)
 
     def test_whatsapp_natural_conversational_connectors_and_tell_guards(self) -> None:
         cases = [
