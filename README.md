@@ -36,24 +36,57 @@ A privacy-first AI desktop assistant for **macOS** and **Windows 10 / 11** combi
   ```
 
 ### Step-by-Step on Windows
+
+#### Option A — 1-Click Installer (Recommended)
 1. **Clone or download the repo:**
    ```powershell
    git clone https://github.com/iprabhnoorsingh-cloud/JARVIS.git
    cd JARVIS
    ```
-2. **Run the 1-click installer:**
+2. **Run `setup_windows.bat`:**
    Double-click **`setup_windows.bat`** (or run `.\setup_windows.bat` in PowerShell / Command Prompt).
+   - *If Windows SmartScreen shows a warning on `.bat` files, click **More info → Run anyway** (or use Option B below).*
    - Creates `.venv` and installs `requirements.txt` (macOS-only `pyobjc` packages are skipped automatically).
    - Copies safe starter templates (`config.json`, `contacts.json`, `aliases.json`, `profile.md`).
    - Builds the 3D Knowledge Galaxy (`build.py`).
    - Installs `remotion_studio` packages automatically if Node.js is present.
    - Creates **Desktop** and **Start Menu** **`JARVIS`** shortcuts with the glowing `JARVIS.ico` icon.
-3. **Launch JARVIS anytime:**
-   Press the **Windows Key**, type **`JARVIS`**, and hit **Enter** (or double-click the Desktop icon / `JARVIS.bat`). No console window opens — JARVIS starts silently in the background and opens as a native frameless desktop app.
-4. **Connect your AI Brain & Email in 30 seconds:**
-   - Click **`GPU: LOCAL`** in the top-right bar.
-   - Under **Cloud API Key**, pick **Google Gemini (AI Studio)** (free tier, no card) or **Groq** / **Claude** / **OpenAI**, paste your key, and click **Connect API**.
-   - *(Optional)* Under **Email Inbox Connector**, choose **Gmail (App Password)** or **Outlook**, enter your email & App Password, and click **Connect Inbox**.
+
+#### Option B — Manual PowerShell Setup
+```powershell
+git clone https://github.com/iprabhnoorsingh-cloud/JARVIS.git
+cd JARVIS
+
+py -3 -m venv .venv
+.venv\Scripts\python.exe -m pip install --upgrade pip
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+copy config.example.json config.json
+copy contacts.example.json contacts.json
+copy aliases.example.json aliases.json
+copy profile.example.md profile.md
+
+.venv\Scripts\python.exe build.py
+.venv\Scripts\python.exe scripts\create_windows_shortcut.py
+```
+
+#### Launching & Windows-Specific Extra Steps
+1. **Launch JARVIS anytime:**
+   Press the **Windows Key**, type **`JARVIS`**, and hit **Enter** (or double-click the Desktop icon / `JARVIS.bat`). No black console window opens — `JARVIS.vbs` starts `server.py` silently in the background and opens Chrome/Edge in frameless desktop app mode. *(Press `Ctrl+R` inside the window to reload the HUD; logs are saved at `%LOCALAPPDATA%\JARVIS\server.log`.)*
+2. **Connect your AI Brain (required if not using local Ollama):**
+   - Click **`GPU: LOCAL`** in the top-right bar → under **Cloud API Key**, pick **Google Gemini (AI Studio)** (free tier, no card) or **Groq** / **Claude** / **OpenAI**, paste your key, and click **Connect API**.
+3. **Connect Email on Windows (different from macOS):**
+   - On macOS, Apple Mail works automatically. On Windows, click **`GPU: LOCAL`** → scroll to **Email Inbox Connector** → select **Gmail (App Password)** or **Outlook** → enter your email & 16-character App Password → click **Connect Inbox**. *(Classic Outlook Desktop users also get automatic COM fallback; `mailto:` drafts always work.)*
+4. **WhatsApp Desktop on Windows:**
+   - Install **WhatsApp** from the **Microsoft Store** and sign in once so the `whatsapp://` protocol handler and PowerShell UI Automation can auto-send, place voice calls, and read chat briefings. *(Without the Desktop app, JARVIS falls back to WhatsApp Web in your browser.)*
+5. **Import Your Contacts on Windows:**
+   - Export your contacts from [contacts.google.com](https://contacts.google.com) (**Export → Google CSV** or **vCard**) or Outlook, then run:
+     ```powershell
+     .venv\Scripts\python.exe sync_contacts.py path\to\contacts.csv --merge
+     ```
+   - Or sync from Windows Outlook Contacts + WhatsApp Desktop directly: `.venv\Scripts\python.exe sync_contacts.py --all`
+6. **Stopping Background Server (Windows):**
+   - Run `taskkill /IM pythonw.exe /F` in Command Prompt/PowerShell if you ever want to stop the silent background server manually.
 
 ---
 
