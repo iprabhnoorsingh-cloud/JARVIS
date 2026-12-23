@@ -2716,8 +2716,7 @@ _KNOWN_EXT_RE = re.compile(
 
 
 def _normalize_search_loc_and_type(loc_raw: str, ftype_raw: str, query_raw: str) -> tuple[str, str, str]:
-    loc = re.sub(r"^(?:on|in|inside|through|across|from)\s+", "", str(loc_raw or "").strip(" .!?\"'"), flags=re.IGNORECASE).strip()
-    loc = re.sub(r"^(?:my|the|this)\s+", "", loc, flags=re.IGNORECASE).strip()
+    loc = re.sub(r"^(?:my|the|this)\s+", "", str(loc_raw or "").strip(" .!?\"'"), flags=re.IGNORECASE).strip()
     if loc.lower() in ("mac", "macbook", "computer", "laptop", "pc", "system", "machine", "local files", "local storage", "local drive"):
         loc = ""
     else:
@@ -3030,13 +3029,17 @@ def detect_mac_files_and_lazy_intent(
         low,
     )
     if not_other_domain:
-        # 12A. Location-first: "search my computer for X", "search in Downloads for a pdf called Y", "check my Desktop for notes", "look inside COLLEGE for X"
-        # NOTE: Avoid treating "search for a folder named X" as location="for a"!
+        # 12A. Location-first: "search my computer for X", "search in Downloads for a pdf called Y", "check my Desktop for notes", "look inside COLLEGE folder for X"
+        _loc_first_pat = (
+            r"(?:(?:(?:on|in|inside|through|across)\s+)?(?:my\s+|the\s+|this\s+)?"
+            r"(?P<loc_std>mac|macbook|computer|laptop|pc|system|machine|local\s+(?:files|storage|drive)|"
+            r"desktop|downloads?|documents?|movies|pictures|music)|"
+            r"(?:on|in|inside|through|across)\s+(?:my\s+|the\s+|this\s+)?(?P<loc_dir>[A-Za-z0-9_\- ]+?\s+(?:folder|directory)))"
+        )
         m_loc_srch = re.match(
-            r"^(?:search|check|scan|browse|look)\s+(?P<loc>"
-            r"(?:(?:on|in|inside|through|across)\s+)?(?:my\s+|the\s+|this\s+)?(?:mac|macbook|computer|laptop|pc|system|machine|local\s+(?:files|storage|drive)|desktop|downloads?|documents?|movies|pictures|music)"
-            r"|(?:on|in|inside|through|across)\s+(?:my\s+|the\s+|this\s+)?[A-Za-z0-9_\- ]+?\s+(?:folder|directory)"
-            r")\s+(?:to\s+(?:see|find|check)\s+if\s+(?:i\s+have|there(?:'s|\s+is))\s+|for\s+|about\s+)?"
+            r"^(?:search|check|scan|browse|look)\s+"
+            + _loc_first_pat
+            + r"\s+(?:to\s+(?:see|find|check)\s+if\s+(?:i\s+have|there(?:'s|\s+is))\s+|for\s+|about\s+)?"
             r"(?:(?:a|an|the|my|all|any|this|that)\s+)?"
             r"(?:(?P<ftype>file|files|folder|folders|directory|pdf|pdfs|image|images|photo|photos|screenshot|screenshots|video|videos|document|documents|doc|docs|ppt|slides|excel|zip|python)\s+)?"
             r"(?:(?:called|named|titled|with\s+(?:the\s+)?name|matching)\s+)?(?P<q>.+?)\s*[.!?]*$",
@@ -3045,7 +3048,7 @@ def detect_mac_files_and_lazy_intent(
         )
         if m_loc_srch:
             q_val, loc_val, ft_val = _normalize_search_loc_and_type(
-                m_loc_srch.group("loc"),
+                m_loc_srch.group("loc_std") or m_loc_srch.group("loc_dir") or "",
                 m_loc_srch.group("ftype") or "",
                 m_loc_srch.group("q"),
             )
