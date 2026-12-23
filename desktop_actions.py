@@ -1376,6 +1376,9 @@ def _is_safe_user_path(path: Path) -> bool:
         (Path.home() / "Desktop").resolve(),
         (Path.home() / "Downloads").resolve(),
         (Path.home() / "Documents").resolve(),
+        (Path.home() / "Movies").resolve(),
+        (Path.home() / "Pictures").resolve(),
+        (Path.home() / "Music").resolve(),
         (PROJECT_ROOT / "study_docs").resolve(),
         (PROJECT_ROOT / "notes").resolve(),
     ]
@@ -1388,19 +1391,811 @@ def _is_safe_user_path(path: Path) -> bool:
     return False
 
 
-def list_safe_files(folder: str = "Desktop", query: str = "", limit: int = 12) -> dict[str, Any]:
-    """List or search files strictly inside Desktop, Downloads, or Documents (never credentials)."""
-    f_low = str(folder or "desktop").strip().lower()
-    folder_map = {
-        "desktop": Path.home() / "Desktop",
-        "downloads": Path.home() / "Downloads",
-        "documents": Path.home() / "Documents",
-        "study": PROJECT_ROOT / "study_docs",
-        "study_docs": PROJECT_ROOT / "study_docs",
+_SAFE_NAMED_DIRS: dict[str, str] = {
+    "desktop": "Desktop",
+    "downloads": "Downloads",
+    "download": "Downloads",
+    "documents": "Documents",
+    "docs": "Documents",
+    "movies": "Movies",
+    "pictures": "Pictures",
+    "photos": "Pictures",
+    "music": "Music",
+}
+
+_FILE_TYPE_EXTENSIONS: dict[str, set[str]] = {
+    "pdf": {".pdf"},
+    "pdfs": {".pdf"},
+    "image": {".png", ".jpg", ".jpeg", ".webp", ".heic", ".gif", ".svg"},
+    "images": {".png", ".jpg", ".jpeg", ".webp", ".heic", ".gif", ".svg"},
+    "photo": {".png", ".jpg", ".jpeg", ".heic", ".webp"},
+    "photos": {".png", ".jpg", ".jpeg", ".heic", ".webp"},
+    "screenshot": {".png", ".jpg", ".jpeg"},
+    "screenshots": {".png", ".jpg", ".jpeg"},
+    "video": {".mp4", ".mov", ".mkv", ".webm", ".avi"},
+    "videos": {".mp4", ".mov", ".mkv", ".webm", ".avi"},
+    "audio": {".mp3", ".m4a", ".wav", ".aac", ".flac"},
+    "doc": {".doc", ".docx", ".pages", ".rtf", ".txt", ".md"},
+    "docs": {".doc", ".docx", ".pages", ".rtf", ".txt", ".md"},
+    "document": {".doc", ".docx", ".pages", ".rtf", ".txt", ".md", ".pdf"},
+    "documents": {".doc", ".docx", ".pages", ".rtf", ".txt", ".md", ".pdf"},
+    "word": {".doc", ".docx"},
+    "ppt": {".ppt", ".pptx", ".key"},
+    "slides": {".ppt", ".pptx", ".key"},
+    "excel": {".xls", ".xlsx", ".csv", ".numbers"},
+    "sheet": {".xls", ".xlsx", ".csv", ".numbers"},
+    "zip": {".zip", ".tar", ".gz", ".rar", ".7z", ".dmg"},
+    "archive": {".zip", ".tar", ".gz", ".rar", ".7z", ".dmg"},
+    "code": {".py", ".js", ".ts", ".tsx", ".jsx", ".swift", ".c", ".cpp", ".h", ".java", ".go", ".rs", ".html", ".css", ".json"},
+    "python": {".py"},
+    "text": {".txt", ".md"},
+    "markdown": {".md"},
+}
+
+
+def _sanitize_single_name(name: str) -> str:
+    clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", str(name or "")).strip(" .")
+    clean = re.sub(r"\s+", " ", clean)
+    if clean in ("", ".", ".."):
+        return ""
+    return clean[:120]
+
+
+def _resolve_safe_directory(location: str = "", *, create_if_subpath: bool = False) -> Path | None:
+    """
+    Resolve a spoken/typed folder reference ('Desktop', 'Downloads', 'COLLEGE', 'Desktop/COLLEGE/OS')
+    strictly inside allowed macOS user directories (Desktop, Downloads, Documents, Movies, Pictures, Music).
+    """
+    raw = str(location or "").strip(" \t\r\n.,!?\"'")
+    raw = re.sub(r"^(?:in|on|inside|into|to|under|from)\s+(?:my\s+|the\s+)?", "", raw, flags=re.IGNORECASE).strip()
+    raw = re.sub(r"\s+folder$", "", raw, flags=re.IGNORECASE).strip()
+    if not raw:
+        return (Path.home() / "Desktop").resolve()
+
+    low = raw.lower()
+    if low in _SAFE_NAMED_DIRS:
+        return (Path.home() / _SAFE_NAMED_DIRS[low]).resolve()
+    if low in ("study", "study_docs"):
+        return (PROJECT_ROOT / "study_docs").resolve()
+
+    # Handle explicit nested path like "Desktop/COLLEGE/OS" or "~/Desktop/Hackathon"
+    if raw.startswith("~/"):
+        cand = Path(raw).expanduser().resolve()
+        return cand if _is_safe_user_path(cand) else None
+
+    if "/" in raw:
+        parts = [p.strip() for p in raw.split("/") if p.strip()]
+        if parts and parts[0].lower() in _SAFE_NAMED_DIRS:
+            base = Path.home() / _SAFE_NAMED_DIRS[parts[0].lower()]
+            safe_parts = [_sanitize_single_name(p) for p in parts[1:]]
+            if all(safe_parts):
+                cand = (base.joinpath(*safe_parts)).resolve()
+                if _is_safe_user_path(cand) and (cand.is_dir() or create_if_subpath):
+                    return cand
+
+    # Search existing named folders directly inside Desktop, Documents, Downloads (case-insensitive)
+    for root_name in ("Desktop", "Documents", "Downloads"):
+        root = Path.home() / root_name
+        if not root.is_dir():
+            continue
+        try:
+            for entry in root.iterdir():
+                if entry.is_dir() and not entry.name.startswith(".") and _is_safe_user_path(entry):
+                    if entry.name.lower() == low:
+                        return entry.resolve()
+        except Exception:
+            continue
+    # Partial folder-name match inside Desktop, Documents, Downloads
+    for root_name in ("Desktop", "Documents", "Downloads"):
+        root = Path.home() / root_name
+        if not root.is_dir():
+            continue
+        try:
+            for entry in root.iterdir():
+                if entry.is_dir() and not entry.name.startswith(".") and _is_safe_user_path(entry):
+                    if low in entry.name.lower():
+                        return entry.resolve()
+        except Exception:
+            continue
+
+    if create_if_subpath:
+        safe_leaf = _sanitize_single_name(raw)
+        if safe_leaf:
+            cand = (Path.home() / "Desktop" / safe_leaf).resolve()
+            if _is_safe_user_path(cand):
+                return cand
+    return None
+
+
+def _entry_metadata(p: Path) -> dict[str, Any]:
+    try:
+        st = p.stat()
+        size_kb = round(st.st_size / 1024.0, 1) if p.is_file() else 0.0
+        mtime = st.st_mtime
+        mtime_iso = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        size_kb = 0.0
+        mtime = 0.0
+        mtime_iso = ""
+    return {
+        "name": p.name,
+        "path": str(p),
+        "parent": p.parent.name,
+        "is_dir": p.is_dir(),
+        "size_kb": size_kb,
+        "mtime": mtime,
+        "mtime_iso": mtime_iso,
     }
-    base = folder_map.get(f_low, Path.home() / "Desktop")
-    if not base.is_dir():
-        return {"ok": False, "folder": str(base), "files": [], "error": f"Folder not found: {base}"}
+
+
+def _tokens_match_name(query: str, name: str) -> bool:
+    q = re.sub(r"[_\-\.\s]+", " ", str(query or "").lower()).strip()
+    n = re.sub(r"[_\-\.\s]+", " ", str(name or "").lower()).strip()
+    if not q:
+        return True
+    if q in n:
+        return True
+    toks = [t for t in q.split() if len(t) >= 2 and t not in ("the", "my", "file", "folder", "called", "named")]
+    return bool(toks) and all(t in n for t in toks)
+
+
+def search_mac_files(
+    query: str = "",
+    folder: str = "",
+    file_type: str = "",
+    recent_only: bool = False,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """
+    Fast Mac-wide Spotlight (mdfind) + bounded recursive walk across safe user folders.
+    NEVER touches credentials, hidden files, or system paths.
+    """
+    clean_q = str(query or "").strip(" \t\r\n.,!?\"'")
+    ft_low = str(file_type or "").strip().lower()
+    want_dirs_only = ft_low in ("folder", "folders", "dir", "directory", "directories")
+    allowed_exts = _FILE_TYPE_EXTENSIONS.get(ft_low)
+
+    roots: list[Path] = []
+    if folder:
+        resolved = _resolve_safe_directory(folder)
+        if resolved and resolved.is_dir():
+            roots = [resolved]
+        else:
+            return {
+                "ok": False,
+                "files": [],
+                "answer": f'I could not find a folder named "{folder}" in your Mac user directories, sir.',
+                "error": "Folder not found.",
+            }
+    else:
+        for nm in ("Desktop", "Downloads", "Documents", "Movies", "Pictures", "Music"):
+            d = Path.home() / nm
+            if d.is_dir():
+                roots.append(d.resolve())
+
+    found_paths: dict[str, Path] = {}
+
+    # Pass 1: Native macOS Spotlight (mdfind) — sub-200ms index query when searching by keyword
+    if platform_bridge.is_macos() and Path("/usr/bin/mdfind").is_file() and clean_q and not recent_only:
+        safe_md_q = clean_q.replace("\\", "").replace('"', "").replace("'", "")
+        for rdir in roots[:4]:
+            try:
+                proc = subprocess.run(
+                    ["/usr/bin/mdfind", "-onlyin", str(rdir), f'kMDItemFSName == "*{safe_md_q}*"cdw'],
+                    capture_output=True,
+                    text=True,
+                    timeout=3.0,
+                    check=False,
+                )
+                for line in (proc.stdout or "").splitlines():
+                    p = Path(line.strip())
+                    if not p.exists() or any(part.startswith(".") for part in p.parts):
+                        continue
+                    if not _is_safe_user_path(p):
+                        continue
+                    if "/node_modules/" in str(p) or "/.venv/" in str(p) or "/.git/" in str(p):
+                        continue
+                    found_paths[str(p.resolve())] = p.resolve()
+            except Exception:
+                continue
+
+    # Pass 2: Fast bounded filesystem walk (catches fresh files not yet indexed by Spotlight + recency/type queries)
+    skip_dirs = {"node_modules", ".git", ".venv", "__pycache__", "build", "dist", ".next", "Pods", "DerivedData"}
+    max_depth = 1 if (recent_only and folder) else 3
+    walked = 0
+    for rdir in roots:
+        base_depth = len(rdir.parts)
+        try:
+            for cur_root, dirnames, filenames in os.walk(rdir):
+                cur_p = Path(cur_root)
+                depth = len(cur_p.parts) - base_depth
+                dirnames[:] = [
+                    d for d in dirnames
+                    if not d.startswith(".") and d not in skip_dirs and not d.endswith(".app") and not d.endswith(".photoslibrary")
+                ]
+                if depth > max_depth or walked > 2500:
+                    dirnames[:] = []
+                    continue
+                for dn in dirnames:
+                    dp = cur_p / dn
+                    walked += 1
+                    if _is_safe_user_path(dp) and _tokens_match_name(clean_q, dn):
+                        found_paths[str(dp.resolve())] = dp.resolve()
+                if not want_dirs_only:
+                    for fn in filenames:
+                        if fn.startswith("."):
+                            continue
+                        fp = cur_p / fn
+                        walked += 1
+                        if _is_safe_user_path(fp) and _tokens_match_name(clean_q, fn):
+                            found_paths[str(fp.resolve())] = fp.resolve()
+        except Exception:
+            continue
+
+    # Filter by requested file type and sort (exact/stem match first, then newest mtime)
+    metas: list[dict[str, Any]] = []
+    for p in found_paths.values():
+        if want_dirs_only and not p.is_dir():
+            continue
+        if allowed_exts is not None:
+            if p.is_dir() or p.suffix.lower() not in allowed_exts:
+                continue
+            if ft_low in ("screenshot", "screenshots") and "screenshot" not in p.name.lower():
+                continue
+        metas.append(_entry_metadata(p))
+
+    q_low = clean_q.lower()
+    metas.sort(
+        key=lambda m: (
+            1 if (q_low and m["name"].lower() == q_low) else 0,
+            1 if (q_low and Path(m["name"]).stem.lower() == q_low) else 0,
+            m["mtime"],
+        ),
+        reverse=True,
+    )
+    top = metas[: max(1, min(20, int(limit)))]
+
+    scope_label = roots[0].name if len(roots) == 1 else "your Mac folders (Desktop, Downloads, Documents)"
+    if not top:
+        what = f'matching "{clean_q}"' if clean_q else (f"{ft_low} files" if ft_low else "files")
+        return {
+            "ok": True,
+            "files": [],
+            "answer": f"I searched {scope_label} and found no {what}, sir.",
+        }
+
+    if len(top) == 1:
+        item = top[0]
+        kind = "folder" if item["is_dir"] else "file"
+        ans = (
+            f'Found the {kind} "{item["name"]}" in {item["parent"]}, sir '
+            f'(modified {item["mtime_iso"]}). Say "open it", "show it in Finder", or "move it to <folder>" anytime.'
+        )
+    else:
+        shown = top[:5]
+        desc = ", ".join(f'{i + 1}. {m["name"]} ({m["parent"]})' for i, m in enumerate(shown))
+        extra = f" and {len(top) - len(shown)} more" if len(top) > len(shown) else ""
+        ans = (
+            f'Found {len(top)} match(es) in {scope_label}, sir: {desc}{extra}. '
+            'Say "open the first one", "show #1 in Finder", or "move #1 to <folder>".'
+        )
+    return {"ok": True, "files": top, "answer": ans}
+
+
+def create_safe_folder(
+    name: str,
+    location: str = "Desktop",
+    subfolders: list[str] | None = None,
+    open_in_finder: bool = False,
+) -> dict[str, Any]:
+    """Create a folder (and optional nested subfolders) safely inside user directories. Never deletes."""
+    raw_name = str(name or "").strip(" \t\r\n.,!?\"'")
+    if not raw_name:
+        return {"ok": False, "answer": "Please tell me what to name the new folder, sir.", "error": "Missing folder name."}
+
+    parent = _resolve_safe_directory(location or "Desktop", create_if_subpath=True)
+    if parent is None:
+        return {
+            "ok": False,
+            "answer": f'I can only create folders inside your safe user directories (Desktop, Downloads, Documents), sir — "{location}" is outside that scope.',
+            "error": "Unsafe target location.",
+        }
+
+    rel_parts = [_sanitize_single_name(p) for p in raw_name.split("/") if p.strip()]
+    if not rel_parts or not all(rel_parts):
+        return {"ok": False, "answer": "That folder name contains invalid characters, sir.", "error": "Invalid folder name."}
+
+    target = (parent.joinpath(*rel_parts)).resolve()
+    if not _is_safe_user_path(target):
+        return {"ok": False, "answer": "Creating a folder at that path is restricted by safety policy, sir.", "error": "Policy blocked."}
+
+    already_existed = target.exists()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        created_subs: list[str] = []
+        for sub in (subfolders or [])[:12]:
+            s_clean = _sanitize_single_name(sub)
+            if not s_clean:
+                continue
+            sp = (target / s_clean).resolve()
+            if _is_safe_user_path(sp):
+                sp.mkdir(parents=True, exist_ok=True)
+                created_subs.append(s_clean)
+    except Exception as exc:
+        return {"ok": False, "answer": f"Could not create folder {target.name}, sir: {exc}", "error": str(exc)}
+
+    if open_in_finder:
+        platform_bridge.open_url_cross_platform(str(target))
+
+    sub_note = f" with subfolders {', '.join(created_subs)}" if created_subs else ""
+    if already_existed and not created_subs:
+        ans = f'The folder "{target.name}" already exists in {target.parent.name}, sir.'
+    else:
+        ans = f'Created folder "{target.name}" in {target.parent.name}{sub_note}, sir.'
+    return {
+        "ok": True,
+        "path": str(target),
+        "name": target.name,
+        "created_subfolders": created_subs,
+        "files": [_entry_metadata(target)],
+        "answer": ans,
+    }
+
+
+def create_safe_file(
+    filename: str,
+    location: str = "Desktop",
+    content: str = "",
+    open_after: bool = False,
+) -> dict[str, Any]:
+    """Create a new file safely inside user directories without ever overwriting or deleting existing files."""
+    raw_name = _sanitize_single_name(filename)
+    if not raw_name:
+        return {"ok": False, "answer": "Please tell me what to name the new file, sir.", "error": "Missing filename."}
+    if "." not in raw_name:
+        raw_name = f"{raw_name}.txt"
+
+    parent = _resolve_safe_directory(location or "Desktop", create_if_subpath=True)
+    if parent is None:
+        return {
+            "ok": False,
+            "answer": f'I can only create files inside Desktop, Downloads, or Documents, sir — "{location}" is outside that scope.',
+            "error": "Unsafe location.",
+        }
+    if not _is_safe_user_path(parent / raw_name):
+        return {"ok": False, "answer": "Creating a file with that name or path is restricted by policy, sir.", "error": "Policy blocked."}
+
+    parent.mkdir(parents=True, exist_ok=True)
+    target = (parent / raw_name).resolve()
+    if target.exists():
+        stem = target.stem
+        suf = target.suffix
+        for idx in range(2, 100):
+            cand = (parent / f"{stem}_{idx}{suf}").resolve()
+            if not cand.exists():
+                target = cand
+                break
+
+    try:
+        target.write_text(str(content or ""), encoding="utf-8")
+    except Exception as exc:
+        return {"ok": False, "answer": f"Could not create file {target.name}, sir: {exc}", "error": str(exc)}
+
+    if open_after:
+        platform_bridge.open_url_cross_platform(str(target))
+
+    content_note = " with your requested content" if str(content or "").strip() else ""
+    return {
+        "ok": True,
+        "path": str(target),
+        "name": target.name,
+        "files": [_entry_metadata(target)],
+        "answer": f'Created "{target.name}" in {parent.name}{content_note}, sir.',
+    }
+
+
+def _resolve_existing_safe_item(query_or_path: str, folder: str = "") -> Path | None:
+    raw = str(query_or_path or "").strip(" \t\r\n.,!?\"'")
+    if not raw:
+        return None
+    p_direct = Path(raw).expanduser()
+    if p_direct.is_absolute() and p_direct.exists() and _is_safe_user_path(p_direct):
+        return p_direct.resolve()
+    srch = search_mac_files(query=raw, folder=folder, limit=3)
+    hits = srch.get("files") or []
+    if hits:
+        p = Path(hits[0]["path"]).resolve()
+        if p.exists() and _is_safe_user_path(p):
+            return p
+    return None
+
+
+def reveal_in_finder(query_or_path: str, folder: str = "") -> dict[str, Any]:
+    """Reveal and highlight a file or folder directly in macOS Finder (`open -R`)."""
+    target = _resolve_existing_safe_item(query_or_path, folder=folder)
+    if target is None:
+        return {
+            "ok": False,
+            "answer": f'I could not find "{query_or_path}" in your Mac folders to reveal in Finder, sir.',
+            "error": "Not found.",
+        }
+    if platform_bridge.is_macos():
+        proc = subprocess.run(["open", "-R", str(target)], capture_output=True, text=True, timeout=6, check=False)
+        ok = proc.returncode == 0
+        err = (proc.stderr or "").strip()
+    else:
+        ok, err = platform_bridge.open_url_cross_platform(str(target.parent))
+    return {
+        "ok": ok,
+        "path": str(target),
+        "name": target.name,
+        "files": [_entry_metadata(target)],
+        "answer": f'Revealed "{target.name}" in Finder, sir.' if ok else f"Could not reveal {target.name}: {err}",
+        "error": err,
+    }
+
+
+def move_safe_file(source_query_or_path: str, dest_folder: str, source_folder: str = "") -> dict[str, Any]:
+    """Move a file or folder safely between allowed user folders (never deletes, never overwrites, undoable)."""
+    src = _resolve_existing_safe_item(source_query_or_path, folder=source_folder)
+    if src is None:
+        return {
+            "ok": False,
+            "answer": f'I could not find "{source_query_or_path}" to move, sir.',
+            "error": "Source not found.",
+        }
+    dst_dir = _resolve_safe_directory(dest_folder, create_if_subpath=True)
+    if dst_dir is None:
+        return {
+            "ok": False,
+            "answer": f'Destination "{dest_folder}" is outside your safe user directories, sir.',
+            "error": "Unsafe destination.",
+        }
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst = (dst_dir / src.name).resolve()
+    if dst == src:
+        return {"ok": True, "from_path": str(src), "to_path": str(dst), "answer": f'"{src.name}" is already inside {dst_dir.name}, sir.'}
+    if dst.exists():
+        stem = src.stem if src.is_file() else src.name
+        suf = src.suffix if src.is_file() else ""
+        for idx in range(2, 100):
+            cand = (dst_dir / f"{stem}_{idx}{suf}").resolve()
+            if not cand.exists():
+                dst = cand
+                break
+    if not _is_safe_user_path(dst):
+        return {"ok": False, "answer": "Destination path is restricted by policy, sir.", "error": "Policy blocked."}
+    try:
+        shutil.move(str(src), str(dst))
+    except Exception as exc:
+        return {"ok": False, "answer": f'Could not move "{src.name}", sir: {exc}', "error": str(exc)}
+    return {
+        "ok": True,
+        "from_path": str(src),
+        "to_path": str(dst),
+        "files": [_entry_metadata(dst)],
+        "answer": f'Moved "{src.name}" into {dst_dir.name}, sir. Say "undo that" if you want it moved back.',
+    }
+
+
+def rename_safe_file(source_query_or_path: str, new_name: str, folder: str = "") -> dict[str, Any]:
+    """Rename a file or folder safely in place (never deletes or overwrites, undoable)."""
+    src = _resolve_existing_safe_item(source_query_or_path, folder=folder)
+    if src is None:
+        return {"ok": False, "answer": f'I could not find "{source_query_or_path}" to rename, sir.', "error": "Not found."}
+    clean_new = _sanitize_single_name(new_name)
+    if not clean_new:
+        return {"ok": False, "answer": "Please provide a valid new name, sir.", "error": "Invalid name."}
+    if src.is_file() and src.suffix and "." not in clean_new:
+        clean_new = f"{clean_new}{src.suffix}"
+    dst = (src.parent / clean_new).resolve()
+    if not _is_safe_user_path(dst):
+        return {"ok": False, "answer": "Renaming to that name is restricted by safety policy, sir.", "error": "Policy blocked."}
+    if dst.exists():
+        return {"ok": False, "answer": f'A file or folder named "{clean_new}" already exists there, sir, so I did not overwrite it.', "error": "Already exists."}
+    try:
+        src.rename(dst)
+    except Exception as exc:
+        return {"ok": False, "answer": f'Could not rename "{src.name}", sir: {exc}', "error": str(exc)}
+    return {
+        "ok": True,
+        "from_path": str(src),
+        "to_path": str(dst),
+        "files": [_entry_metadata(dst)],
+        "answer": f'Renamed "{src.name}" to "{dst.name}", sir. Say "undo that" to revert.',
+    }
+
+
+_ORGANIZE_BUCKETS: list[tuple[str, set[str]]] = [
+    ("PDFs", {".pdf"}),
+    ("Images", {".png", ".jpg", ".jpeg", ".webp", ".heic", ".gif", ".svg"}),
+    ("Documents", {".doc", ".docx", ".pages", ".txt", ".md", ".rtf", ".ppt", ".pptx", ".key", ".xls", ".xlsx", ".csv", ".numbers"}),
+    ("Videos", {".mp4", ".mov", ".mkv", ".webm", ".avi"}),
+    ("Audio", {".mp3", ".m4a", ".wav", ".aac", ".flac"}),
+    ("Archives", {".zip", ".tar", ".gz", ".rar", ".7z", ".dmg", ".pkg"}),
+    ("Code", {".py", ".js", ".ts", ".tsx", ".jsx", ".swift", ".c", ".cpp", ".java", ".go", ".rs", ".html", ".css", ".json", ".sql"}),
+]
+
+
+def organize_folder_by_type(folder: str = "Downloads", screenshots_only: bool = False) -> dict[str, Any]:
+    """
+    Organize loose top-level files in Downloads or Desktop into clean subfolders by file type.
+    ZERO deletion, ZERO overwrites, returns exact move manifest so 'undo that' restores every file.
+    """
+    base = _resolve_safe_directory(folder or "Downloads")
+    if base is None or not base.is_dir():
+        return {"ok": False, "moves": [], "answer": f'I could not find the "{folder}" folder to organize, sir.', "error": "Folder not found."}
+
+    moves: list[dict[str, str]] = []
+    bucket_counts: dict[str, int] = {}
+    for entry in sorted(base.iterdir()):
+        if not entry.is_file() or entry.name.startswith("."):
+            continue
+        if not _is_safe_user_path(entry):
+            continue
+        is_shot = "screenshot" in entry.name.lower() or "screen shot" in entry.name.lower()
+        if screenshots_only and not is_shot:
+            continue
+        if is_shot and entry.suffix.lower() in {".png", ".jpg", ".jpeg"}:
+            bucket = "Screenshots"
+        else:
+            ext = entry.suffix.lower()
+            bucket = "Other"
+            for bname, exts in _ORGANIZE_BUCKETS:
+                if ext in exts:
+                    bucket = bname
+                    break
+        dst_dir = (base / bucket).resolve()
+        if not _is_safe_user_path(dst_dir):
+            continue
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        dst = (dst_dir / entry.name).resolve()
+        if dst.exists():
+            for idx in range(2, 100):
+                cand = (dst_dir / f"{entry.stem}_{idx}{entry.suffix}").resolve()
+                if not cand.exists():
+                    dst = cand
+                    break
+        try:
+            shutil.move(str(entry), str(dst))
+            moves.append({"from_path": str(entry), "to_path": str(dst)})
+            bucket_counts[bucket] = bucket_counts.get(bucket, 0) + 1
+        except Exception:
+            continue
+
+    if not moves:
+        what = "screenshots" if screenshots_only else "loose files"
+        return {"ok": True, "moves": [], "answer": f"Your {base.name} folder had no {what} to organize, sir."}
+
+    summary_parts = [f"{cnt} into {b}" for b, cnt in sorted(bucket_counts.items())]
+    ans = (
+        f"Organized {len(moves)} file(s) in {base.name}, sir: "
+        + ", ".join(summary_parts)
+        + '. Nothing was deleted — say "undo that" if you want them put back.'
+    )
+    return {"ok": True, "folder": str(base), "moves": moves, "answer": ans}
+
+
+def extract_local_file_text(query_or_path: str, folder: str = "", max_chars: int = 8000) -> dict[str, Any]:
+    """Safely extract plain text from a local user PDF, Markdown, code, or text file (never credentials)."""
+    target = _resolve_existing_safe_item(query_or_path, folder=folder)
+    if target is None or not target.is_file():
+        return {"ok": False, "error": f'Could not find file "{query_or_path}" in your Mac folders.'}
+    ext = target.suffix.lower()
+    text = ""
+    if ext == ".pdf":
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(str(target))
+            chunks: list[str] = []
+            for idx, page in enumerate(reader.pages[:15], start=1):
+                ptxt = (page.extract_text() or "").strip()
+                if ptxt:
+                    chunks.append(f"[Page {idx}]\n{ptxt}")
+                if sum(len(c) for c in chunks) >= max_chars:
+                    break
+            text = "\n\n".join(chunks)[:max_chars]
+        except Exception as exc:
+            return {"ok": False, "error": f"Failed to read PDF {target.name}: {exc}"}
+    elif ext in {
+        ".txt", ".md", ".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".csv", ".html",
+        ".css", ".swift", ".c", ".cpp", ".h", ".java", ".go", ".rs", ".sh", ".yaml", ".yml", ".xml", ".log",
+    }:
+        try:
+            text = target.read_text(encoding="utf-8", errors="replace")[:max_chars]
+        except Exception as exc:
+            return {"ok": False, "error": f"Failed to read {target.name}: {exc}"}
+    else:
+        return {"ok": False, "error": f"Cannot extract text from binary file type '{ext}' ({target.name})."}
+
+    if not text.strip():
+        return {"ok": False, "error": f'"{target.name}" appears to be empty or image-only.'}
+    return {"ok": True, "path": str(target), "name": target.name, "text": text, "files": [_entry_metadata(target)]}
+
+
+# ---------------------------------------------------------------------------
+# 5b. Native macOS "Lazy Mode" Power Tools (Clipboard, Apple Notes, Windows, Brightness, Wi-Fi)
+# ---------------------------------------------------------------------------
+
+
+def copy_to_clipboard(text: str) -> dict[str, Any]:
+    """Copy text directly onto the macOS clipboard via pbcopy."""
+    val = str(text or "")
+    if not val:
+        return {"ok": False, "answer": "There was no text to copy to your clipboard, sir."}
+    if platform_bridge.is_macos():
+        proc = subprocess.run(["/usr/bin/pbcopy"], input=val, text=True, capture_output=True, timeout=5, check=False)
+        ok = proc.returncode == 0
+    else:
+        safe = val.replace("'", "''")
+        ok, _, _ = platform_bridge._run_powershell(f"Set-Clipboard -Value '{safe}'", timeout=5.0)
+    preview = val if len(val) <= 80 else (val[:77] + "...")
+    return {
+        "ok": ok,
+        "answer": f'Copied to your clipboard, sir: "{preview}"' if ok else "Could not write to clipboard, sir.",
+    }
+
+
+def create_apple_note(title: str, body: str = "") -> dict[str, Any]:
+    """Create a real note inside macOS Apple Notes."""
+    if not platform_bridge.is_macos():
+        return {"ok": False, "answer": "Apple Notes is available on macOS only, sir."}
+    clean_title = str(title or "").strip() or "JARVIS Note"
+    clean_body = str(body or "").strip()
+    html_title = clean_title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    html_body = clean_body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
+    full_html = f"<h1>{html_title}</h1><p>{html_body}</p>" if html_body else f"<h1>{html_title}</h1>"
+    esc_html = full_html.replace("\\", "\\\\").replace('"', '\\"')
+    osa = (
+        'tell application "Notes"\n'
+        f'  make new note at folder "Notes" with properties {{body:"{esc_html}"}}\n'
+        "end tell"
+    )
+    proc = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True, timeout=8, check=False)
+    if proc.returncode == 0:
+        return {"ok": True, "title": clean_title, "answer": f'Created an Apple Note titled "{clean_title}", sir.'}
+    err = (proc.stderr or proc.stdout or "").strip()
+    return {"ok": False, "answer": f"Could not create Apple Note, sir: {err}", "error": err}
+
+
+def manage_macos_window(action: str, app_name: str = "") -> dict[str, Any]:
+    """Tile, maximize, minimize, or clean up windows on macOS via System Events Accessibility."""
+    if not platform_bridge.is_macos():
+        return {"ok": False, "answer": "Window tiling is supported on macOS, sir."}
+    act = str(action or "maximize").strip().lower()
+    raw_app = str(app_name or "").strip()
+    resolved_app = MACOS_APP_ALIASES.get(raw_app.lower(), raw_app) if raw_app else ""
+
+    if act == "hide_others":
+        osa = (
+            'tell application "System Events"\n'
+            "  set frontApp to name of first application process whose frontmost is true\n"
+            "  set visible of (every application process whose name is not frontApp and visible is true) to false\n"
+            "end tell"
+        )
+        proc = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True, timeout=6, check=False)
+        return {
+            "ok": proc.returncode == 0,
+            "answer": "Hidden other apps so you can focus, sir." if proc.returncode == 0 else "Could not hide other apps, sir.",
+        }
+
+    esc_app = resolved_app.replace("\\", "\\\\").replace('"', '\\"')
+    target_block = (
+        f'tell application "{esc_app}" to activate\ndelay 0.2\nset targetProc to "{esc_app}"\n'
+        if esc_app
+        else 'tell application "System Events" to set targetProc to name of first application process whose frontmost is true\n'
+    )
+
+    if act == "minimize":
+        osa = (
+            target_block
+            + 'tell application "System Events"\n'
+            + '  tell process targetProc\n'
+            + '    if (count of windows) > 0 then set value of attribute "AXMinimized" of window 1 to true\n'
+            + "  end tell\n"
+            + "end tell"
+        )
+        proc = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True, timeout=6, check=False)
+        lbl = resolved_app or "the current window"
+        return {"ok": proc.returncode == 0, "answer": f"Minimized {lbl}, sir." if proc.returncode == 0 else f"Could not minimize {lbl}, sir."}
+
+    # Left half / right half / maximize / center using real Finder desktop bounds
+    osa = (
+        'tell application "Finder" to set b to bounds of window of desktop\n'
+        "set sw to item 3 of b\n"
+        "set sh to item 4 of b\n"
+        "set menuH to 32\n"
+        "set usableH to sh - menuH\n"
+        + target_block
+        + 'tell application "System Events"\n'
+        + "  tell process targetProc\n"
+        + "    if (count of windows) = 0 then error \"No window open\"\n"
+        + "    set w to window 1\n"
+    )
+    if act in ("left", "left_half"):
+        osa += "    set position of w to {0, menuH}\n    set size of w to {sw / 2, usableH}\n"
+        desc = "the left half of your screen"
+    elif act in ("right", "right_half"):
+        osa += "    set position of w to {sw / 2, menuH}\n    set size of w to {sw / 2, usableH}\n"
+        desc = "the right half of your screen"
+    elif act == "center":
+        osa += "    set position of w to {sw * 0.12, menuH + usableH * 0.08}\n    set size of w to {sw * 0.76, usableH * 0.84}\n"
+        desc = "the center of your screen"
+    else:  # maximize / full
+        osa += "    set position of w to {0, menuH}\n    set size of w to {sw, usableH}\n"
+        desc = "full screen width"
+    osa += "  end tell\nend tell"
+
+    proc = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True, timeout=7, check=False)
+    lbl = resolved_app or "the active window"
+    if proc.returncode == 0:
+        return {"ok": True, "answer": f"Positioned {lbl} to {desc}, sir."}
+    return {"ok": False, "answer": f"Could not resize {lbl}, sir: {(proc.stderr or '').strip()}", "error": (proc.stderr or "").strip()}
+
+
+def set_macos_brightness(direction: str = "up", steps: int = 3) -> dict[str, Any]:
+    """Adjust macOS display brightness cleanly via native brightness key codes (144=up, 145=down)."""
+    if not platform_bridge.is_macos():
+        return {"ok": False, "answer": "Display brightness control is supported on macOS, sir."}
+    kcode = 144 if str(direction).lower() in ("up", "increase", "brighter", "higher") else 145
+    n = max(1, min(10, int(steps)))
+    osa = f'tell application "System Events"\n  repeat {n} times\n    key code {kcode}\n    delay 0.05\n  end repeat\nend tell'
+    proc = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True, timeout=6, check=False)
+    word = "increased" if kcode == 144 else "decreased"
+    return {
+        "ok": proc.returncode == 0,
+        "answer": f"I've {word} your screen brightness, sir." if proc.returncode == 0 else "Could not adjust screen brightness, sir.",
+    }
+
+
+def list_running_apps() -> dict[str, Any]:
+    """List visible running GUI applications on macOS."""
+    if not platform_bridge.is_macos():
+        return {"ok": False, "apps": [], "answer": "Running app listing is supported on macOS, sir."}
+    osa = 'tell application "System Events" to get name of every application process whose background only is false'
+    proc = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True, timeout=6, check=False)
+    apps = [a.strip() for a in (proc.stdout or "").split(",") if a.strip()]
+    if not apps:
+        return {"ok": False, "apps": [], "answer": "Could not read running apps right now, sir."}
+    return {"ok": True, "apps": apps, "answer": f"You currently have {len(apps)} apps open, sir: {', '.join(apps[:12])}."}
+
+
+def get_macos_wifi_info() -> dict[str, Any]:
+    """Return current Wi-Fi network name and local LAN IP on macOS."""
+    if not platform_bridge.is_macos():
+        return {"ok": False, "answer": "Wi-Fi info is supported on macOS, sir."}
+    ip = ""
+    ssid = ""
+    for iface in ("en0", "en1"):
+        p = subprocess.run(["ipconfig", "getifaddr", iface], capture_output=True, text=True, timeout=3, check=False)
+        if p.returncode == 0 and p.stdout.strip():
+            ip = p.stdout.strip()
+            break
+    p_ssid = subprocess.run(["networksetup", "-getairportnetwork", "en0"], capture_output=True, text=True, timeout=4, check=False)
+    if p_ssid.returncode == 0 and ":" in (p_ssid.stdout or ""):
+        ssid = p_ssid.stdout.split(":", 1)[1].strip()
+    parts = []
+    if ssid and "not associated" not in ssid.lower():
+        parts.append(f"connected to Wi-Fi '{ssid}'")
+    if ip:
+        parts.append(f"local IP is {ip}")
+    ans = "Network status, sir: " + ", ".join(parts) + "." if parts else "Could not read active Wi-Fi status, sir."
+    return {"ok": bool(parts), "ssid": ssid, "ip": ip, "answer": ans}
+
+
+def sleep_macos_display() -> dict[str, Any]:
+    """Put the Mac display to sleep immediately (without shutting down apps)."""
+    if not platform_bridge.is_macos():
+        return {"ok": False, "answer": "Display sleep is supported on macOS, sir."}
+    proc = subprocess.run(["pmset", "displaysleepnow"], capture_output=True, text=True, timeout=5, check=False)
+    return {"ok": proc.returncode == 0, "answer": "Putting your display to sleep now, sir."}
+
+
+def list_safe_files(folder: str = "Desktop", query: str = "", limit: int = 12) -> dict[str, Any]:
+    """List or search files strictly inside Desktop, Downloads, Documents, or safe subfolders (never credentials)."""
+    base = _resolve_safe_directory(folder or "Desktop")
+    if base is None or not base.is_dir():
+        return {"ok": False, "folder": str(folder), "files": [], "error": f"Folder not found: {folder}"}
     q_low = str(query or "").strip().lower()
     items: list[dict[str, Any]] = []
     for entry in sorted(base.iterdir(), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True):
@@ -1408,56 +2203,382 @@ def list_safe_files(folder: str = "Desktop", query: str = "", limit: int = 12) -
             continue
         if not _is_safe_user_path(entry):
             continue
-        if q_low and q_low not in entry.name.lower():
+        if q_low and not _tokens_match_name(q_low, entry.name):
             continue
-        items.append({"name": entry.name, "path": str(entry), "is_dir": entry.is_dir()})
+        items.append(_entry_metadata(entry))
         if len(items) >= limit:
             break
     return {"ok": True, "folder": base.name, "files": items}
 
 
 def open_safe_file_or_folder(query: str, folder: str = "") -> dict[str, Any]:
-    """Locate and open a file or folder inside Desktop, Downloads, or Documents."""
+    """Locate and open a file or folder inside Desktop, Downloads, Documents, Movies, Pictures, or Music."""
     clean_q = str(query or "").strip(" .!?\"'")
     if not clean_q:
         return {"ok": False, "error": "Please specify which file or folder to open."}
 
     low_q = clean_q.lower()
-    direct_folders = {
-        "desktop": Path.home() / "Desktop",
-        "downloads": Path.home() / "Downloads",
-        "documents": Path.home() / "Documents",
-    }
-    if low_q in direct_folders and direct_folders[low_q].is_dir():
-        ok, err = platform_bridge.open_url_cross_platform(str(direct_folders[low_q]))
-        return {
-            "ok": ok,
-            "path": str(direct_folders[low_q]),
-            "answer": f"Opened your {direct_folders[low_q].name} folder, sir." if ok else f"Could not open folder: {err}",
-            "error": err,
-        }
-
-    search_folders = [folder] if folder else ["desktop", "downloads", "documents", "study_docs"]
-    for fld in search_folders:
-        res = list_safe_files(folder=fld, query=clean_q, limit=3)
-        hits = res.get("files") or []
-        if hits:
-            target = Path(hits[0]["path"])
-            if not _is_safe_user_path(target):
-                return {"ok": False, "error": "Access to sensitive files is prohibited by policy."}
-            ok, err = platform_bridge.open_url_cross_platform(str(target))
+    if low_q in _SAFE_NAMED_DIRS:
+        target_dir = (Path.home() / _SAFE_NAMED_DIRS[low_q]).resolve()
+        if target_dir.is_dir():
+            ok, err = platform_bridge.open_url_cross_platform(str(target_dir))
             return {
                 "ok": ok,
-                "path": str(target),
-                "name": target.name,
-                "answer": f'Opened "{target.name}" from {res["folder"]}, sir.' if ok else f"Could not open {target.name}: {err}",
+                "path": str(target_dir),
+                "files": [_entry_metadata(target_dir)],
+                "answer": f"Opened your {target_dir.name} folder, sir." if ok else f"Could not open folder: {err}",
                 "error": err,
             }
+
+    target = _resolve_existing_safe_item(clean_q, folder=folder)
+    if target is not None:
+        ok, err = platform_bridge.open_url_cross_platform(str(target))
+        return {
+            "ok": ok,
+            "path": str(target),
+            "name": target.name,
+            "files": [_entry_metadata(target)],
+            "answer": f'Opened "{target.name}" from {target.parent.name}, sir.' if ok else f"Could not open {target.name}: {err}",
+            "error": err,
+        }
     return {
         "ok": False,
-        "answer": f'I could not find any file matching "{clean_q}" in your Desktop, Downloads, or Documents folders, sir.',
+        "answer": f'I could not find any file or folder matching "{clean_q}" on your Mac, sir.',
         "error": "Not found.",
     }
+
+
+# ---------------------------------------------------------------------------
+# 5c. Deterministic macOS Files, Folders & Lazy-Mode Intent Detector
+# ---------------------------------------------------------------------------
+
+_DELETE_FILE_OR_FOLDER_RE = re.compile(
+    r"\b(?:delete|remove|erase|trash|wipe|clear\s+out)\s+(?:the\s+|my\s+|all\s+|this\s+|that\s+)?"
+    r"(?:folder|folders|directory|directories|file|files|pdf|pdfs|screenshots?|downloads?|desktop\s+files?)\b"
+    r"|\bempty\s+(?:the\s+|my\s+)?trash\b",
+    re.IGNORECASE,
+)
+
+
+def detect_prohibited_delete_intent(text: str) -> bool:
+    """Strictly detect requests to delete files/folders/trash (NEVER hijack reminders/timers/reels/facts)."""
+    low = str(text or "").strip().lower()
+    if not low:
+        return False
+    if re.search(r"\b(?:reminder|timer|reel|fact|memory|commitment|alarm|event|calendar)\b", low):
+        return False
+    return bool(_DELETE_FILE_OR_FOLDER_RE.search(low))
+
+
+def _pick_cached_file(text: str, cached_files: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not cached_files:
+        return None
+    low = str(text or "").lower()
+    m_num = re.search(r"(?:#|number\s+|file\s+)(\d+)\b", low)
+    if m_num:
+        idx = int(m_num.group(1)) - 1
+        if 0 <= idx < len(cached_files):
+            return cached_files[idx]
+    ordinals = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4, "last": len(cached_files) - 1}
+    for word, idx in ordinals.items():
+        if re.search(rf"\b{word}\b", low) and 0 <= idx < len(cached_files):
+            return cached_files[idx]
+    return cached_files[0]
+
+
+def detect_mac_files_and_lazy_intent(
+    text: str,
+    cached_files: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """
+    Deterministic fast-path detector for local Mac file/folder search, creation, move, rename,
+    organize, Finder reveal, file summary, clipboard copy, Apple Notes, window tiling, brightness,
+    Wi-Fi, running apps, display sleep, and strict NO-DELETE policy guard.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    cleaned = re.sub(
+        r"^\s*(?:hey\s+jarvis|jarvis|ok\s+jarvis|please|can\s+you|could\s+you|would\s+you|i\s+want\s+(?:you\s+)?to)\b[\s,:]*",
+        "",
+        raw,
+        flags=re.IGNORECASE,
+    ).strip()
+    cleaned = re.sub(r"^(?:please|can\s+you|could\s+you)\b[\s,:]*", "", cleaned, flags=re.IGNORECASE).strip()
+    low = cleaned.lower()
+    cache = list(cached_files or [])
+
+    # 0. Hard No-Delete Guard (Tier 4: user explicitly wants create/search/organize, NEVER delete files/folders)
+    if detect_prohibited_delete_intent(cleaned):
+        return {"tool": "prohibited_delete"}
+
+    # 1. Cached follow-ups on last found/created file ("open it", "open the first one", "show it in Finder", "move it to COLLEGE", "copy its path", "summarize that file")
+    if cache:
+        if re.match(r"^(?:open|launch)\s+(?:it|that|this|that\s+(?:file|folder|pdf)|the\s+(?:first|second|third|fourth|fifth|last)(?:\s+(?:one|file|folder|pdf))?|(?:#|number\s+)\d+)\s*[.!?]*$", low):
+            picked = _pick_cached_file(low, cache)
+            if picked:
+                return {"tool": "open_file", "query": picked["path"]}
+        if re.match(r"^(?:show|reveal|locate|find)\s+(?:it|that|this|that\s+(?:file|folder)|the\s+(?:first|second|third|last)(?:\s+one)?|(?:#|number\s+)\d+)\s+in\s+finder\s*[.!?]*$", low):
+            picked = _pick_cached_file(low, cache)
+            if picked:
+                return {"tool": "reveal_in_finder", "query": picked["path"]}
+        if re.match(r"^copy\s+(?:its|the|that)\s+(?:file\s+)?path\s*[.!?]*$", low):
+            picked = _pick_cached_file(low, cache)
+            if picked:
+                return {"tool": "copy_to_clipboard", "text": picked["path"]}
+        m_move_it = re.match(
+            r"^move\s+(?:it|that|this|that\s+(?:file|folder|pdf)|the\s+(?:first|second|third|last)(?:\s+one)?|(?:#|number\s+)\d+)\s+(?:to|into|inside)\s+(?:my\s+|the\s+)?(?P<dst>.+?)\s*[.!?]*$",
+            cleaned,
+            re.IGNORECASE,
+        )
+        if m_move_it:
+            picked = _pick_cached_file(low, cache)
+            if picked:
+                return {"tool": "move_file", "source": picked["path"], "destination": m_move_it.group("dst").strip()}
+        m_ren_it = re.match(
+            r"^rename\s+(?:it|that|this|that\s+(?:file|folder))\s+to\s+(?P<new>.+?)\s*[.!?]*$",
+            cleaned,
+            re.IGNORECASE,
+        )
+        if m_ren_it:
+            picked = _pick_cached_file(low, cache)
+            if picked:
+                return {"tool": "rename_file", "source": picked["path"], "new_name": m_ren_it.group("new").strip()}
+        if re.match(r"^(?:summarize|read|what(?:'s|\s+is)\s+in(?:side)?)\s+(?:it|that\s+(?:file|pdf|document)|the\s+(?:first|second|third)\s+(?:file|pdf|one))\s*[.!?]*$", low):
+            picked = _pick_cached_file(low, cache)
+            if picked and not picked.get("is_dir"):
+                return {"tool": "summarize_file", "query": picked["path"], "question": raw}
+
+    # 2. Create Folder(s) ("create a folder called Hackathon on Desktop", "make a new folder named OS inside COLLEGE")
+    m_mk_multi = re.match(
+        r"^(?:create|make)\s+(?:new\s+)?folders\s+(?P<names>.+?)\s+(?:in|on|inside|under)\s+(?:my\s+|the\s+)?(?P<loc>.+?)\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_mk_multi:
+        raw_names = re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+", m_mk_multi.group("names"), flags=re.IGNORECASE)
+        names = [re.sub(r"^and\s+", "", n.strip(" .!?\"'"), flags=re.IGNORECASE).strip() for n in raw_names]
+        names = [n for n in names if n]
+        if names:
+            return {"tool": "create_folder", "name": names[0], "siblings": names[1:], "location": m_mk_multi.group("loc").strip()}
+
+    m_mk_dir = re.match(
+        r"^(?:create|make|add|new)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)\s*"
+        r"(?:(?:called|named)\s+)?(?P<name>[^/]+?(?:/[^/]+?)?)"
+        r"(?:\s+(?:in|on|inside|under)\s+(?:my\s+|the\s+)?(?P<loc>.+?))?"
+        r"(?:\s+and\s+(?P<and_open>open\s+it))?\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_mk_dir and re.search(r"\b(?:folder|directory)\b", low):
+        nm = m_mk_dir.group("name").strip(" .!?\"'")
+        loc = (m_mk_dir.group("loc") or "").strip(" .!?\"'")
+        # Handle "create a folder on Desktop called Hackathon" (location before called/named!)
+        m_loc_first = re.match(
+            r"^(?:in|on|inside|under)\s+(?:my\s+|the\s+)?(?P<loc2>.+?)\s+(?:called|named)\s+(?P<name2>.+)$",
+            nm,
+            re.IGNORECASE,
+        )
+        if m_loc_first:
+            loc = m_loc_first.group("loc2").strip(" .!?\"'")
+            nm = m_loc_first.group("name2").strip(" .!?\"'")
+        if nm and nm.lower() not in ("a", "the", "new", "called", "named"):
+            return {
+                "tool": "create_folder",
+                "name": nm,
+                "location": loc or "Desktop",
+                "open_in_finder": bool(m_mk_dir.group("and_open")),
+            }
+
+    # 3. Create File ("create a text/markdown/python file called X on Desktop [with ...]")
+    m_mk_file = re.match(
+        r"^(?:create|make|write)\s+(?:a\s+)?(?:new\s+)?(?:(?P<ftype>text|markdown|md|python|py|json|html|csv|note)\s+)?file\s+"
+        r"(?:(?:called|named)\s+)?(?P<name>.+?)"
+        r"(?:\s+(?:in|on|inside|under)\s+(?:my\s+|the\s+)?(?P<loc>desktop|downloads|documents|[A-Za-z0-9_\- ]+?(?:\s+folder)?))?"
+        r"(?:\s+(?:with|containing|about)\s+(?P<body>.+))?\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_mk_file:
+        fname = m_mk_file.group("name").strip(" .!?\"'")
+        ftype = (m_mk_file.group("ftype") or "").lower()
+        loc = (m_mk_file.group("loc") or "Desktop").strip(" .!?\"'")
+        body = (m_mk_file.group("body") or "").strip()
+        ext_map = {"text": ".txt", "markdown": ".md", "md": ".md", "python": ".py", "py": ".py", "json": ".json", "html": ".html", "csv": ".csv", "note": ".md"}
+        if "." not in fname and ftype in ext_map:
+            fname = f"{fname}{ext_map[ftype]}"
+        return {"tool": "create_file", "filename": fname, "location": loc, "content_prompt": body}
+
+    # 4. Organize folder by file type ("organize my Downloads folder", "clean up my Desktop screenshots")
+    if re.search(r"\b(?:organize|sort|tidy(?:\s+up)?|clean\s+up)\s+(?:my\s+|the\s+)?(?:downloads?|desktop|documents?)(?:\s+(?:folder|files|screenshots?))?\b", low):
+        fld = "Downloads"
+        if "desktop" in low:
+            fld = "Desktop"
+        elif "document" in low:
+            fld = "Documents"
+        return {"tool": "organize_folder", "folder": fld, "screenshots_only": "screenshot" in low}
+
+    # 5. Reveal in Finder ("show X in Finder", "reveal X in Finder")
+    m_rev = re.match(
+        r"^(?:show|reveal|locate)\s+(?:the\s+|my\s+)?(?:file\s+|folder\s+)?(?P<q>.+?)\s+in\s+finder\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_rev:
+        return {"tool": "reveal_in_finder", "query": m_rev.group("q").strip(" .!?\"'")}
+
+    # 6. Move file/folder ("move Term 2 Math to COLLEGE folder", "move my latest download to Desktop")
+    m_mv = re.match(
+        r"^move\s+(?:the\s+|my\s+)?(?:file\s+|folder\s+|pdf\s+)?(?P<src>.+?)\s+(?:to|into|inside)\s+(?:my\s+|the\s+)?(?P<dst>.+?)\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_mv and not re.search(r"\b(?:left\s+half|right\s+half|center|screen|window)\b", low):
+        src_q = m_mv.group("src").strip(" .!?\"'")
+        dst_q = m_mv.group("dst").strip(" .!?\"'")
+        if re.search(r"\b(?:latest|last|newest|most\s+recent)\s+(?:file\s+i\s+)?download", src_q, re.IGNORECASE):
+            return {"tool": "move_latest_download", "destination": dst_q}
+        return {"tool": "move_file", "source": src_q, "destination": dst_q}
+
+    # 7. Rename file/folder ("rename X [on Desktop] to Y")
+    m_rn = re.match(
+        r"^rename\s+(?:the\s+|my\s+)?(?:file\s+|folder\s+)?(?P<src>.+?)(?:\s+(?:in|on)\s+(?:my\s+|the\s+)?(?P<loc>desktop|downloads|documents))?\s+to\s+(?P<new>.+?)\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_rn:
+        return {
+            "tool": "rename_file",
+            "source": m_rn.group("src").strip(" .!?\"'"),
+            "folder": (m_rn.group("loc") or "").strip(),
+            "new_name": m_rn.group("new").strip(" .!?\"'"),
+        }
+
+    # 8. Summarize / read a local file ("summarize the file X", "read the pdf X on Desktop")
+    m_sum_f = re.match(
+        r"^(?:summarize|read|explain|what(?:'s|\s+is)\s+in(?:side)?)\s+(?:the\s+|my\s+)?(?P<kind>file|pdf|text\s+file|markdown\s+file|document)\s+(?:called\s+|named\s+)?(?P<q>.+?)(?:\s+(?:on|in|from)\s+(?:my\s+|the\s+)?(?P<loc>desktop|downloads|documents))?\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_sum_f and not re.search(r"\b(?:study\s+docs?|syllabus|email|mail)\b", low):
+        return {
+            "tool": "summarize_file",
+            "query": m_sum_f.group("q").strip(" .!?\"'"),
+            "folder": (m_sum_f.group("loc") or "").strip(),
+            "question": raw,
+        }
+
+    # 9. Latest / recent downloads or Desktop files
+    if re.search(
+        r"\b(?:latest|last|newest|most\s+recent)\s+(?:files?\s+)?(?:i\s+)?(?:downloaded|downloads?|on\s+(?:my\s+)?desktop|in\s+(?:my\s+)?(?:downloads?|documents?))\b"
+        r"|\bwhat(?:'s|\s+is|\s+are)\s+(?:the\s+)?(?:latest|recent|newest)\s+(?:files?|pdfs?|downloads?)\b",
+        low,
+    ):
+        fld = "Downloads" if "download" in low else ("Desktop" if "desktop" in low else ("Documents" if "document" in low else "Downloads"))
+        ft = "pdf" if "pdf" in low else ("image" if re.search(r"\b(?:images?|photos?|screenshots?)\b", low) else "")
+        return {"tool": "search_files", "query": "", "folder": fld, "file_type": ft, "recent_only": True}
+
+    # 10. List contents of a folder ("what's in my Desktop/Downloads/COLLEGE folder", "list files in Downloads")
+    m_list_f = re.match(
+        r"^(?:what(?:'s|\s+is|\s+are)\s+(?:in|inside|on)|list\s+(?:all\s+)?(?:the\s+)?(?:files|folders|pdfs|items)\s+(?:in|inside|on)|show\s+(?:me\s+)?(?:the\s+)?(?:files|folders|pdfs)\s+(?:in|inside|on))\s+(?:my\s+|the\s+)?(?P<loc>.+?)\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_list_f and not re.search(r"\b(?:inbox|email|mail|whatsapp|calendar|clipboard|study\s+docs?)\b", low):
+        loc_raw = m_list_f.group("loc").strip(" .!?\"'")
+        if re.search(r"\b(?:desktop|downloads?|documents?|movies|pictures|music|folder)\b", loc_raw, re.IGNORECASE) or _resolve_safe_directory(loc_raw) is not None:
+            ft = "pdf" if "pdf" in low else ("folder" if "folders" in low else "")
+            return {"tool": "search_files", "query": "", "folder": loc_raw, "file_type": ft, "recent_only": True}
+
+    # 11. Spotlight Search for local files or folders ("search for a file called X", "find my math pdf", "where is X file on my Mac")
+    m_srch = re.match(
+        r"^(?:search(?:\s+(?:my\s+)?(?:mac|computer|laptop|files?|desktop|downloads?|documents?))?\s+(?:for\s+)?|"
+        r"find(?:\s+(?:me|my|the|a|all))?\s+|locate(?:\s+(?:my|the|a))?\s+|where\s+is(?:\s+(?:my|the))?\s+)"
+        r"(?:(?:a|the|my|all)\s+)?(?:(?P<ftype>file|files|folder|folders|pdf|pdfs|image|images|photo|photos|screenshot|screenshots|video|videos|document|documents|doc|docs|ppt|slides|excel|zip|python)\s+)?"
+        r"(?:(?:called|named|about|for|matching)\s+)?"
+        r"(?P<q>.+?)"
+        r"(?:\s+(?:on|in|inside|from)\s+(?:my\s+)?(?P<loc>mac|computer|laptop|desktop|downloads?|documents?|movies|pictures|music|[A-Za-z0-9_\-]+\s+folder))?\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_srch:
+        has_file_signal = bool(
+            m_srch.group("ftype")
+            or m_srch.group("loc")
+            or re.search(r"\b(?:file|files|folder|folders|pdf|pdfs|docx|pptx|xlsx|desktop|downloads?|documents?|on\s+my\s+mac)\b", low)
+        )
+        not_other_domain = not re.search(r"\b(?:google|youtube|web|online|email|mail|inbox|whatsapp|spotify|apple\s+music|weather|news|study\s+docs?)\b", low)
+        if has_file_signal and not_other_domain:
+            q_val = m_srch.group("q").strip(" .!?\"'")
+            q_val = re.sub(r"\s+(?:file|folder|pdf|on\s+my\s+mac|on\s+mac)$", "", q_val, flags=re.IGNORECASE).strip(" .!?\"'")
+            loc_val = (m_srch.group("loc") or "").strip()
+            if loc_val.lower() in ("mac", "computer", "laptop"):
+                loc_val = ""
+            ft_val = (m_srch.group("ftype") or "").lower()
+            if ft_val in ("file", "files"):
+                ft_val = ""
+            return {"tool": "search_files", "query": q_val, "folder": loc_val, "file_type": ft_val}
+
+    # 12. Copy to clipboard ("copy <text> to my clipboard")
+    m_cp = re.match(
+        r"^(?:copy|put)\s+(?P<txt>.+?)\s+(?:to|into|in|on)\s+(?:my\s+|the\s+)?clipboard\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_cp:
+        return {"tool": "copy_to_clipboard", "text": m_cp.group("txt").strip(" \"'")}
+
+    # 13. Create Apple Note ("create an Apple Note titled X with Y", "make a note in Apple Notes about X")
+    m_note = re.match(
+        r"^(?:create|make|add|write)\s+(?:a\s+|an\s+)?(?:new\s+)?(?:apple\s+note|note\s+in\s+apple\s+notes)\s*"
+        r"(?:(?:titled|called|named|about)\s+)?(?P<title>.+?)(?:\s+(?:with|saying|containing|body)\s+(?P<body>.+))?\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_note:
+        return {
+            "tool": "create_apple_note",
+            "title": m_note.group("title").strip(" .!?\"'"),
+            "body": (m_note.group("body") or "").strip(),
+        }
+
+    # 14. Window Management ("put Chrome on the left half", "maximize VS Code", "minimize this window", "hide other apps")
+    if re.search(r"\bhide\s+(?:all\s+)?other\s+(?:apps?|windows?)\b", low):
+        return {"tool": "manage_window", "action": "hide_others", "app": ""}
+    m_tile = re.match(
+        r"^(?:put|move|snap|tile|place)\s+(?:(?P<app>.+?)\s+)?(?:to\s+|on\s+)?(?:the\s+)?(?P<side>left|right)(?:\s+half|\s+side)?(?:\s+of\s+(?:my\s+|the\s+)?screen)?\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_tile:
+        app_raw = (m_tile.group("app") or "").strip(" .!?\"'")
+        if app_raw.lower() in ("this", "this window", "the window", "window", "current window"):
+            app_raw = ""
+        return {"tool": "manage_window", "action": m_tile.group("side").lower(), "app": app_raw}
+    m_max = re.match(
+        r"^(?P<act>maximize|minimize|center)\s+(?:the\s+)?(?P<app>.+?)(?:\s+window)?\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_max:
+        app_raw = m_max.group("app").strip(" .!?\"'")
+        if app_raw.lower() in ("this", "this window", "the window", "window", "current", "current window"):
+            app_raw = ""
+        return {"tool": "manage_window", "action": m_max.group("act").lower(), "app": app_raw}
+
+    # 15. Display Brightness / Running Apps / Wi-Fi / Display Sleep
+    if re.search(r"\b(?:turn\s+up|increase|raise|higher)\s+(?:the\s+|my\s+)?(?:screen\s+)?brightness\b|\bbrightness\s+up\b|\bbrighter\s+screen\b", low):
+        return {"tool": "set_brightness", "direction": "up", "steps": 3}
+    if re.search(r"\b(?:turn\s+down|decrease|lower|dim)\s+(?:the\s+|my\s+)?(?:screen\s+)?(?:brightness|screen)\b|\bbrightness\s+down\b|\bdim\s+(?:the\s+|my\s+)?screen\b", low):
+        return {"tool": "set_brightness", "direction": "down", "steps": 3}
+    if re.search(r"\b(?:what\s+apps?\s+are\s+(?:open|running)|list\s+(?:my\s+)?(?:open|running)\s+apps?)\b", low):
+        return {"tool": "list_running_apps"}
+    if re.search(r"\b(?:what(?:'s|\s+is)\s+my\s+(?:wi-?fi|local\s+ip|ip\s+address)|which\s+wi-?fi\s+am\s+i\s+on)\b", low):
+        return {"tool": "get_wifi_info"}
+    if re.search(r"\b(?:put\s+(?:my\s+|the\s+)?(?:display|screen)\s+to\s+sleep|turn\s+off\s+(?:my\s+|the\s+)?(?:display|screen)|sleep\s+display)\b", low):
+        return {"tool": "sleep_display"}
+
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1675,15 +2796,17 @@ def detect_system_fast_intent(text: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 COMPUTER_ACTION_HINT_RE = re.compile(
-    r"\b(?:open|launch|start|close|quit|play|pause|resume|skip|search|browse|tab|chrome|edge|safari|"
-    r"spotify|youtube|apple\s+music|music|volume|mute|unmute|dark\s+mode|light\s+mode|screenshot|"
-    r"battery|cpu|ram|storage|disk|timer|pomodoro|clipboard|copied|screen|lock|folder|desktop|downloads|documents|"
-    r"file|pdf)\b",
+    r"\b(?:open|launch|start|close|quit|play|pause|resume|skip|search|find|locate|browse|tab|chrome|edge|safari|"
+    r"spotify|youtube|apple\s+music|music|volume|mute|unmute|dark\s+mode|light\s+mode|screenshot|brightness|"
+    r"battery|cpu|ram|storage|disk|timer|pomodoro|clipboard|copied|copy|screen|lock|sleep|wi-?fi|ip\s+address|"
+    r"folder|directory|desktop|downloads?|documents?|finder|reveal|create|make|move|rename|organize|tidy|sort|"
+    r"apple\s+note|window|maximize|minimize|tile|left\s+half|right\s+half|hide\s+other|running\s+apps|"
+    r"file|files|pdf|pdfs)\b",
     re.IGNORECASE,
 )
 
-UNIVERSAL_TOOL_CATALOG_PROMPT = """You are JARVIS's cross-platform computer-action planner (macOS & Windows).
-If the user is asking to perform one or more concrete computer tasks, output STRICT JSON ONLY:
+UNIVERSAL_TOOL_CATALOG_PROMPT = """You are JARVIS's macOS computer-action planner.
+If the user is asking to perform one or more concrete computer tasks on their Mac, output STRICT JSON ONLY:
 {
   "use_tools": true,
   "actions": [
@@ -1693,13 +2816,13 @@ If the user is asking to perform one or more concrete computer tasks, output STR
 If the user is simply asking a general knowledge question, chatting, or no computer action is requested, output:
 {"use_tools": false, "actions": []}
 
-Available safe tools (maximum 4 chained actions):
+Available safe tools (maximum 5 chained actions — NEVER delete any file or folder!):
 1. "open_browser_tab": {"url": "https://..."} (empty url opens a blank new Chrome tab)
 2. "browser_search": {"query": "...", "engine": "google|youtube|github|wikipedia|reddit|amazon"}
 3. "play_music": {"query": "song or artist", "app": "default|spotify|apple_music|youtube|youtube_music"}
 4. "set_default_music_app": {"app": "spotify|apple_music|youtube|youtube_music"}
 5. "media_control": {"action": "pause|resume|next|previous"}
-6. "open_app": {"app": "Visual Studio Code|Google Chrome|Spotify|Discord|Terminal|Calculator|Notes|..."}
+6. "open_app": {"app": "Visual Studio Code|Google Chrome|Spotify|Discord|Terminal|Calculator|Notes|Finder|..."}
 7. "close_app": {"app": "..."}  (Tier 3 confirmation required)
 8. "set_volume": {"level": 0-100} OR {"delta": -20..20} OR {"muted": true|false}
 9. "toggle_dark_mode": {"enable": true|false|null}
@@ -1707,12 +2830,28 @@ Available safe tools (maximum 4 chained actions):
 11. "get_system_stats": {}
 12. "set_timer": {"seconds": 300, "label": "study"}
 13. "read_clipboard": {}
-14. "list_files": {"folder": "Desktop|Downloads|Documents", "query": "optional filter"}
-15. "open_file": {"query": "filename or folder name", "folder": "optional Desktop|Downloads|Documents"}
-16. "screen_vision": {"question": "what to inspect on screen"}
-17. "lock_screen": {}  (Tier 3 confirmation required)
+14. "copy_to_clipboard": {"text": "exact text to copy"}
+15. "search_files": {"query": "optional filename/topic", "folder": "optional Desktop|Downloads|Documents|<folderName>", "file_type": "optional pdf|image|video|folder|doc|code", "recent_only": false}
+16. "list_files": {"folder": "Desktop|Downloads|Documents|<folderName>", "query": "optional filter"}
+17. "open_file": {"query": "filename or folder name", "folder": "optional Desktop|Downloads|Documents"}
+18. "reveal_in_finder": {"query": "filename or folder name", "folder": "optional"}
+19. "create_folder": {"name": "folder name or nested/path", "location": "Desktop|Downloads|Documents|<existingFolder>", "subfolders": ["optional", "subfolders"], "open_in_finder": false}
+20. "create_file": {"filename": "ideas.txt", "location": "Desktop|Downloads|Documents|<existingFolder>", "content_prompt": "optional description of content to write", "open_after": false}
+21. "move_file": {"source": "filename", "destination": "Desktop|Downloads|Documents|<folderName>"}
+22. "rename_file": {"source": "old filename", "new_name": "new filename", "folder": "optional"}
+23. "organize_folder": {"folder": "Downloads|Desktop|Documents", "screenshots_only": false}
+24. "summarize_file": {"query": "filename", "folder": "optional", "question": "optional focus"}
+25. "create_apple_note": {"title": "Note Title", "body": "optional content or prompt"}
+26. "manage_window": {"action": "left|right|maximize|center|minimize|hide_others", "app": "optional app name"}
+27. "set_brightness": {"direction": "up|down", "steps": 3}
+28. "list_running_apps": {}
+29. "get_wifi_info": {}
+30. "sleep_display": {}
+31. "screen_vision": {"question": "what to inspect on screen"}
+32. "lock_screen": {}  (Tier 3 confirmation required)
 
 Rules:
+- NEVER delete, remove, erase, or trash files or folders (there is NO delete tool!).
 - NEVER invent tools outside this list.
-- NEVER request destructive file deletion, credential reading, or payments.
+- NEVER request credential reading or payments.
 - Output ONLY valid JSON with no markdown fences or commentary."""

@@ -6894,6 +6894,209 @@ class TestDesktopPilotAndUniversalTools(unittest.TestCase):
             self.assertEqual(picked, "apple_music")
             self.assertEqual(json.loads(cfg_tmp.read_text(encoding="utf-8"))["default_music_app"], "apple_music")
 
+    def test_macos_file_search_create_move_rename_organize_undo_and_no_delete(self) -> None:
+        import desktop_actions as desktop_mod
+        import policy as policy_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td) / "home"
+            desktop = fake_home / "Desktop"
+            downloads = fake_home / "Downloads"
+            documents = fake_home / "Documents"
+            college = desktop / "COLLEGE"
+            for d in (desktop, downloads, documents, college):
+                d.mkdir(parents=True, exist_ok=True)
+
+            # Seed sample files
+            math_pdf = desktop / "Term 2 Math.pdf"
+            math_pdf.write_bytes(b"%PDF-1.4 dummy")
+            ideas_txt = desktop / "ideas.txt"
+            ideas_txt.write_text("Build JARVIS lazy mode on macOS with zero file deletion.", encoding="utf-8")
+            dl_pdf = downloads / "lecture_slides.pdf"
+            dl_pdf.write_bytes(b"%PDF-1.4 dl")
+            dl_shot = downloads / "Screenshot 2026-12-23.png"
+            dl_shot.write_bytes(b"PNG")
+            dl_zip = downloads / "archive.zip"
+            dl_zip.write_bytes(b"PK")
+
+            pol = policy_mod.PolicyEngine(Path(td) / "pol_lazy.db")
+            copied_vals: list[str] = []
+            revealed_paths: list[str] = []
+
+            def fake_subproc(cmd, *args, **kwargs):
+                if cmd and cmd[0] == "/usr/bin/mdfind":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                if cmd and cmd[0] == "open" and len(cmd) >= 3 and cmd[1] == "-R":
+                    revealed_paths.append(cmd[2])
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                if cmd and cmd[0] == "/usr/bin/pbcopy":
+                    copied_vals.append(str(kwargs.get("input") or ""))
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch.object(Path, "home", return_value=fake_home), \
+                 mock.patch.object(server, "POLICY", pol), \
+                 mock.patch.object(desktop_mod.subprocess, "run", side_effect=fake_subproc), \
+                 mock.patch.object(
+                     server,
+                     "call_brain",
+                     side_effect=lambda *a, **kw: "def quicksort(arr):\n    return sorted(arr)",
+                 ):
+                # 1. Strict Tier 4 No-Delete guard (NEVER deletes folders/files/trash!)
+                for bad_cmd in ("delete the folder COLLEGE", "remove file ideas.txt", "empty the trash"):
+                    st_del, r_del = self._req("POST", "/chat", {"question": bad_cmd})
+                    self.assertEqual(st_del, 200)
+                    self.assertEqual(r_del["mode"], "policy · blocked")
+                    self.assertEqual(r_del["policy_tier"], 4)
+                    self.assertIn("restricted from deleting", r_del["answer"].lower())
+                self.assertTrue(college.is_dir())
+                self.assertTrue(ideas_txt.is_file())
+
+                # 2. Create single folder & multiple sibling folders inside it
+                st_f1, r_f1 = self._req("POST", "/chat", {"question": "create a folder called Hackathon 2026 on Desktop"})
+                self.assertEqual(st_f1, 200)
+                self.assertEqual(r_f1["mode"], "desktop · files")
+                self.assertTrue((desktop / "Hackathon 2026").is_dir())
+
+                st_f2, r_f2 = self._req("POST", "/chat", {"question": "create folders Frontend, Backend, and Docs inside Hackathon 2026"})
+                self.assertEqual(st_f2, 200)
+                for sub in ("Frontend", "Backend", "Docs"):
+                    self.assertTrue((desktop / "Hackathon 2026" / sub).is_dir())
+
+                # 3. Create Python file with AI-generated content (never overwrites existing!)
+                st_cf1, r_cf1 = self._req("POST", "/chat", {"question": "create a python file called sort.py on Desktop with a quicksort function"})
+                self.assertEqual(st_cf1, 200)
+                self.assertTrue((desktop / "sort.py").is_file())
+                self.assertIn("def quicksort", (desktop / "sort.py").read_text(encoding="utf-8"))
+                st_cf2, _ = self._req("POST", "/chat", {"question": "create a python file called sort.py on Desktop with a quicksort function"})
+                self.assertEqual(st_cf2, 200)
+                self.assertTrue((desktop / "sort_2.py").is_file())
+
+                # 4. Search file -> NEVER hits web·google -> cached follow-ups: Finder reveal, copy path, move + undo
+                st_s, r_s = self._req("POST", "/chat", {"question": "search for a file called Term 2 Math"})
+                self.assertEqual(st_s, 200)
+                self.assertEqual(r_s["mode"], "desktop · files")
+                self.assertIn("Term 2 Math.pdf", r_s["answer"])
+
+                st_rev, _ = self._req("POST", "/chat", {"question": "show it in Finder"})
+                self.assertEqual(st_rev, 200)
+                self.assertTrue(any("Term 2 Math.pdf" in p for p in revealed_paths))
+
+                st_cp, _ = self._req("POST", "/chat", {"question": "copy its path"})
+                self.assertEqual(st_cp, 200)
+                self.assertTrue(any("Term 2 Math.pdf" in c for c in copied_vals))
+
+                st_mv, r_mv = self._req("POST", "/chat", {"question": "move it to COLLEGE"})
+                self.assertEqual(st_mv, 200)
+                self.assertTrue((college / "Term 2 Math.pdf").is_file())
+                self.assertFalse(math_pdf.exists())
+                self.assertTrue(r_mv.get("undo_id"))
+
+                st_mvu, _ = self._req("POST", "/chat", {"question": "undo that"})
+                self.assertEqual(st_mvu, 200)
+                self.assertTrue(math_pdf.is_file())
+                self.assertFalse((college / "Term 2 Math.pdf").exists())
+
+                # 5. Rename file + Undo
+                st_rn, r_rn = self._req("POST", "/chat", {"question": "rename ideas.txt on Desktop to project_ideas.txt"})
+                self.assertEqual(st_rn, 200)
+                self.assertTrue((desktop / "project_ideas.txt").is_file())
+                self.assertFalse(ideas_txt.exists())
+                self.assertTrue(r_rn.get("undo_id"))
+
+                st_rnu, _ = self._req("POST", "/chat", {"question": "undo that"})
+                self.assertEqual(st_rnu, 200)
+                self.assertTrue(ideas_txt.is_file())
+                self.assertFalse((desktop / "project_ideas.txt").exists())
+
+                # 6. Organize Downloads by file type + Undo restores ALL 3 files!
+                st_org, r_org = self._req("POST", "/chat", {"question": "organize my Downloads folder"})
+                self.assertEqual(st_org, 200)
+                self.assertTrue((downloads / "PDFs" / "lecture_slides.pdf").is_file())
+                self.assertTrue((downloads / "Screenshots" / "Screenshot 2026-12-23.png").is_file())
+                self.assertTrue((downloads / "Archives" / "archive.zip").is_file())
+                self.assertTrue(r_org.get("undo_id"))
+
+                st_orgu, r_orgu = self._req("POST", "/chat", {"question": "undo that"})
+                self.assertEqual(st_orgu, 200)
+                self.assertTrue(dl_pdf.is_file())
+                self.assertTrue(dl_shot.is_file())
+                self.assertTrue(dl_zip.is_file())
+
+                # 7. Summarize local file
+                st_sum, r_sum = self._req("POST", "/chat", {"question": "summarize the file ideas.txt on Desktop"})
+                self.assertEqual(st_sum, 200)
+                self.assertEqual(r_sum["mode"], "desktop · files")
+                self.assertTrue(len(r_sum["answer"]) > 5)
+
+    def test_macos_lazy_controls_and_real_llm_planner_validator(self) -> None:
+        import desktop_actions as desktop_mod
+
+        # 1. Verify REAL plan_computer_actions_with_llm() validator returns parsed actions (regression guard for validator bug!)
+        fake_llm_json = json.dumps(
+            {
+                "use_tools": True,
+                "actions": [
+                    {"tool": "create_folder", "args": {"name": "SprintDemo", "location": "Desktop"}},
+                    {"tool": "manage_window", "args": {"action": "left", "app": "Chrome"}},
+                ],
+            }
+        )
+        with mock.patch.object(server, "call_brain", return_value=fake_llm_json):
+            planned = server.plan_computer_actions_with_llm(
+                "make a SprintDemo folder and tile Chrome left",
+                {"provider": "gemini", "model": "gemini-3.5-flash-lite", "api_key": "AIzaFake"},
+            )
+        self.assertEqual(len(planned), 2)
+        self.assertEqual(planned[0]["tool"], "create_folder")
+        self.assertEqual(planned[1]["tool"], "manage_window")
+
+        # 2. Native macOS Lazy-Mode controls (clipboard copy, Apple Note, window tiling, brightness, Wi-Fi, running apps, sleep display)
+        def fake_mac_run(cmd, *args, **kwargs):
+            if cmd and cmd[0] == "ipconfig":
+                return subprocess.CompletedProcess(cmd, 0, stdout="192.168.1.42\n", stderr="")
+            if cmd and cmd[0] == "networksetup":
+                return subprocess.CompletedProcess(cmd, 0, stdout="Current Wi-Fi Network: Campus5G\n", stderr="")
+            if cmd and cmd[0] == "osascript" and "background only is false" in (cmd[2] if len(cmd) > 2 else ""):
+                return subprocess.CompletedProcess(cmd, 0, stdout="Finder, Google Chrome, WhatsApp, Code\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with mock.patch.object(desktop_mod.subprocess, "run", side_effect=fake_mac_run):
+            st1, r1 = self._req("POST", "/chat", {"question": "copy hello world to my clipboard"})
+            self.assertEqual(st1, 200)
+            self.assertEqual(r1["mode"], "desktop · clipboard")
+
+            st2, r2 = self._req("POST", "/chat", {"question": "create an Apple Note titled Exam Plan with revise OS and DSA"})
+            self.assertEqual(st2, 200)
+            self.assertEqual(r2["mode"], "desktop · notes")
+            self.assertIn("Exam Plan", r2["answer"])
+
+            st3, r3 = self._req("POST", "/chat", {"question": "put Chrome on the left half"})
+            self.assertEqual(st3, 200)
+            self.assertEqual(r3["mode"], "desktop · window")
+            self.assertIn("left half", r3["answer"].lower())
+
+            st4, r4 = self._req("POST", "/chat", {"question": "hide other apps"})
+            self.assertEqual(st4, 200)
+            self.assertEqual(r4["mode"], "desktop · window")
+
+            st5, r5 = self._req("POST", "/chat", {"question": "turn brightness down"})
+            self.assertEqual(st5, 200)
+            self.assertIn("decreased", r5["answer"].lower())
+
+            st6, r6 = self._req("POST", "/chat", {"question": "what apps are open?"})
+            self.assertEqual(st6, 200)
+            self.assertIn("WhatsApp", r6["answer"])
+
+            st7, r7 = self._req("POST", "/chat", {"question": "what's my Wi-Fi?"})
+            self.assertEqual(st7, 200)
+            self.assertIn("Campus5G", r7["answer"])
+            self.assertIn("192.168.1.42", r7["answer"])
+
+            st8, r8 = self._req("POST", "/chat", {"question": "put my display to sleep"})
+            self.assertEqual(st8, 200)
+            self.assertIn("sleep", r8["answer"].lower())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

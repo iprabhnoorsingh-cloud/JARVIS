@@ -7040,6 +7040,60 @@ def execute_undo_last_action() -> tuple[int, dict[str, Any]]:
             "about_notes": False,
         }
 
+    if action_type in ("file_move", "file_rename"):
+        src_p = Path(str(payload.get("to_path") or ""))
+        orig_p = Path(str(payload.get("from_path") or ""))
+        if src_p.exists() and not orig_p.exists():
+            try:
+                orig_p.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src_p), str(orig_p))
+            except Exception as exc:
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {
+                    "answer": f"Could not restore {src_p.name} to its previous spot, sir: {exc}",
+                    "undone": False,
+                    "mode": "policy · undo",
+                    "nodes": [],
+                    "about_notes": False,
+                }
+        POLICY.mark_undone(entry_id)
+        verb = "Renamed" if action_type == "file_rename" else "Moved"
+        return HTTPStatus.OK, {
+            "answer": f'{verb} "{src_p.name}" back to "{orig_p.name}" in {orig_p.parent.name}, sir.',
+            "undone": True,
+            "undo_id": entry_id,
+            "undone_action_type": action_type,
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            "mode": "policy · undo",
+            "nodes": [],
+            "about_notes": False,
+        }
+
+    if action_type == "folder_organize":
+        moves = list(payload.get("moves") or [])
+        restored = 0
+        for mv in reversed(moves):
+            cur_p = Path(str(mv.get("to_path") or ""))
+            orig_p = Path(str(mv.get("from_path") or ""))
+            if cur_p.exists() and not orig_p.exists():
+                try:
+                    orig_p.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(cur_p), str(orig_p))
+                    restored += 1
+                except Exception:
+                    continue
+        POLICY.mark_undone(entry_id)
+        return HTTPStatus.OK, {
+            "answer": f"Restored {restored} organized file(s) back to their original locations, sir.",
+            "undone": True,
+            "undo_id": entry_id,
+            "undone_action_type": "folder_organize",
+            "restored_count": restored,
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            "mode": "policy · undo",
+            "nodes": [],
+            "about_notes": False,
+        }
+
     return HTTPStatus.BAD_REQUEST, {
         "answer": f'I do not know how to reverse action type "{action_type}", sir.',
         "undone": False,
@@ -9696,9 +9750,45 @@ def execute_desktop_tool_action(
             summary = f"Your clipboard currently reads: {clip_txt[:220]}"
         return {"ok": True, "answer": summary, "mode": "desktop · clipboard", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
 
+    if t == "prohibited_delete":
+        reason = (
+            "I'm restricted from deleting files or folders on your Mac, sir — "
+            "I can search, create, rename, move, organize, or show them in Finder instead."
+        )
+        POLICY.log_audit(policy_mod.TIER_4_PROHIBITED, "file_delete", "DENY", reason)
+        return {
+            "ok": False,
+            "answer": reason,
+            "mode": "policy · blocked",
+            "policy_tier": policy_mod.TIER_4_PROHIBITED,
+        }
+
+    if t == "search_files":
+        res = desktop_mod.search_mac_files(
+            query=str(a.get("query") or ""),
+            folder=str(a.get("folder") or ""),
+            file_type=str(a.get("file_type") or ""),
+            recent_only=bool(a.get("recent_only", False)),
+            limit=int(a.get("limit") or 10),
+        )
+        files = list(res.get("files") or [])
+        if files:
+            with STATE.lock:
+                STATE["last_found_files"] = files
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "files": files,
+            "mode": "desktop · files",
+            "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+        }
+
     if t == "list_files":
         res = desktop_mod.list_safe_files(folder=str(a.get("folder") or "Desktop"), query=str(a.get("query") or ""))
         files = res.get("files") or []
+        if files:
+            with STATE.lock:
+                STATE["last_found_files"] = files
         if not files:
             ans = f'I found no matching files in your {res.get("folder", "Desktop")} folder, sir.'
         else:
@@ -9708,7 +9798,221 @@ def execute_desktop_tool_action(
 
     if t == "open_file":
         res = desktop_mod.open_safe_file_or_folder(str(a.get("query") or ""), folder=str(a.get("folder") or ""))
-        return {"ok": bool(res.get("ok")), "answer": str(res.get("answer") or ""), "mode": "desktop · files", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+        if res.get("files"):
+            with STATE.lock:
+                STATE["last_found_files"] = list(res["files"])
+        return {"ok": bool(res.get("ok")), "answer": str(res.get("answer") or ""), "files": res.get("files") or [], "mode": "desktop · files", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "reveal_in_finder":
+        res = desktop_mod.reveal_in_finder(str(a.get("query") or ""), folder=str(a.get("folder") or ""))
+        if res.get("files"):
+            with STATE.lock:
+                STATE["last_found_files"] = list(res["files"])
+        return {"ok": bool(res.get("ok")), "answer": str(res.get("answer") or ""), "files": res.get("files") or [], "mode": "desktop · files", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "create_folder":
+        loc = str(a.get("location") or "Desktop")
+        subs = a.get("subfolders") if isinstance(a.get("subfolders"), list) else []
+        siblings = a.get("siblings") if isinstance(a.get("siblings"), list) else []
+        res = desktop_mod.create_safe_folder(
+            str(a.get("name") or ""),
+            location=loc,
+            subfolders=[str(s) for s in subs],
+            open_in_finder=bool(a.get("open_in_finder", False)),
+        )
+        created_all = list(res.get("files") or [])
+        extra_names: list[str] = []
+        for sib in siblings[:10]:
+            sr = desktop_mod.create_safe_folder(str(sib), location=loc, open_in_finder=False)
+            if sr.get("ok"):
+                extra_names.append(str(sr.get("name") or sib))
+                created_all.extend(list(sr.get("files") or []))
+        if created_all:
+            with STATE.lock:
+                STATE["last_found_files"] = created_all
+        ans = str(res.get("answer") or "")
+        if extra_names and res.get("ok"):
+            ans = f'Created folders {", ".join([str(res.get("name") or "")] + extra_names)} in {loc}, sir.'
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": ans,
+            "path": res.get("path", ""),
+            "files": created_all,
+            "mode": "desktop · files",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+        }
+
+    if t == "create_file":
+        fname = str(a.get("filename") or a.get("name") or "").strip()
+        loc = str(a.get("location") or "Desktop").strip()
+        content_raw = str(a.get("content") or "")
+        content_prompt = str(a.get("content_prompt") or "").strip()
+        if not content_raw and content_prompt:
+            # If the user asked JARVIS to write code/notes/template inside the new file, generate it with active brain!
+            if len(content_prompt.split()) >= 3 or re.search(
+                r"\b(?:code|script|function|template|outline|checklist|essay|readme|plan|python|html|json)\b",
+                f"{fname} {content_prompt}",
+                re.IGNORECASE,
+            ):
+                try:
+                    gen = call_brain(
+                        brain_entry,
+                        "Output ONLY the clean raw file contents requested by the user. Do not wrap in markdown code fences or add commentary.",
+                        [{"role": "user", "content": f"Filename: {fname}\nRequest: {content_prompt}"}],
+                    )
+                    gen = re.sub(r"^```[a-zA-Z0-9_-]*\n?", "", (gen or "").strip())
+                    gen = re.sub(r"\n?```$", "", gen).strip()
+                    content_raw = gen or content_prompt
+                except Exception:
+                    content_raw = content_prompt
+            else:
+                content_raw = content_prompt
+        res = desktop_mod.create_safe_file(
+            fname,
+            location=loc,
+            content=content_raw,
+            open_after=bool(a.get("open_after", False)),
+        )
+        if res.get("files"):
+            with STATE.lock:
+                STATE["last_found_files"] = list(res["files"])
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "path": res.get("path", ""),
+            "files": res.get("files") or [],
+            "mode": "desktop · files",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+        }
+
+    if t == "move_latest_download":
+        sr = desktop_mod.search_mac_files(folder="Downloads", recent_only=True, limit=1)
+        hits = sr.get("files") or []
+        if not hits:
+            return {"ok": False, "answer": "Your Downloads folder is currently empty, sir.", "mode": "desktop · files", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+        a = {"source": hits[0]["path"], "destination": a.get("destination") or "Desktop"}
+        t = "move_file"
+
+    if t == "move_file":
+        res = desktop_mod.move_safe_file(
+            str(a.get("source") or a.get("query") or ""),
+            str(a.get("destination") or a.get("dest") or "Desktop"),
+            source_folder=str(a.get("folder") or ""),
+        )
+        uid = None
+        if res.get("ok") and res.get("from_path") and res.get("to_path") and res["from_path"] != res["to_path"]:
+            uid = POLICY.log_undoable_action(
+                "file_move",
+                f'Move {Path(res["to_path"]).name}',
+                {"from_path": res["from_path"], "to_path": res["to_path"]},
+            )
+        if res.get("files"):
+            with STATE.lock:
+                STATE["last_found_files"] = list(res["files"])
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "undo_id": uid,
+            "files": res.get("files") or [],
+            "mode": "desktop · files",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+        }
+
+    if t == "rename_file":
+        res = desktop_mod.rename_safe_file(
+            str(a.get("source") or a.get("query") or ""),
+            str(a.get("new_name") or ""),
+            folder=str(a.get("folder") or ""),
+        )
+        uid = None
+        if res.get("ok") and res.get("from_path") and res.get("to_path"):
+            uid = POLICY.log_undoable_action(
+                "file_rename",
+                f'Rename {Path(res["from_path"]).name} -> {Path(res["to_path"]).name}',
+                {"from_path": res["from_path"], "to_path": res["to_path"]},
+            )
+        if res.get("files"):
+            with STATE.lock:
+                STATE["last_found_files"] = list(res["files"])
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "undo_id": uid,
+            "files": res.get("files") or [],
+            "mode": "desktop · files",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+        }
+
+    if t == "organize_folder":
+        res = desktop_mod.organize_folder_by_type(
+            folder=str(a.get("folder") or "Downloads"),
+            screenshots_only=bool(a.get("screenshots_only", False)),
+        )
+        uid = None
+        moves = list(res.get("moves") or [])
+        if res.get("ok") and moves:
+            uid = POLICY.log_undoable_action(
+                "folder_organize",
+                f'Organize {a.get("folder") or "Downloads"} ({len(moves)} files)',
+                {"moves": moves},
+            )
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "undo_id": uid,
+            "moves_count": len(moves),
+            "mode": "desktop · files",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+        }
+
+    if t == "summarize_file":
+        ex = desktop_mod.extract_local_file_text(str(a.get("query") or ""), folder=str(a.get("folder") or ""))
+        if not ex.get("ok"):
+            return {"ok": False, "answer": str(ex.get("error") or "Could not read that file, sir."), "mode": "desktop · files", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+        if ex.get("files"):
+            with STATE.lock:
+                STATE["last_found_files"] = list(ex["files"])
+        POLICY.mark_session_tainted("local_file", f'file {ex["name"]}')
+        user_q = str(a.get("question") or question or f'Summarize "{ex["name"]}" concisely.')
+        try:
+            ans = call_brain(
+                brain_entry,
+                JARVIS_PERSONA + "\nAnswer in 3–5 concise spoken sentences grounded strictly in the provided local file text.",
+                [{"role": "user", "content": f'{user_q}\n\n[Local file "{ex["name"]}"]:\n{ex["text"]}'}],
+            )
+        except Exception as exc:
+            ans = f'I read "{ex["name"]}", sir, though summarization hit an error: {exc}'
+        return {"ok": True, "answer": ans, "files": ex.get("files") or [], "mode": "desktop · files", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "copy_to_clipboard":
+        res = desktop_mod.copy_to_clipboard(str(a.get("text") or ""))
+        return {"ok": bool(res.get("ok")), "answer": str(res.get("answer") or ""), "mode": "desktop · clipboard", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "create_apple_note":
+        title = str(a.get("title") or "JARVIS Note").strip()
+        body = str(a.get("body") or "").strip()
+        res = desktop_mod.create_apple_note(title, body)
+        return {"ok": bool(res.get("ok")), "answer": str(res.get("answer") or ""), "mode": "desktop · notes", "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO}
+
+    if t == "manage_window":
+        res = desktop_mod.manage_macos_window(str(a.get("action") or "maximize"), app_name=str(a.get("app") or ""))
+        return {"ok": bool(res.get("ok")), "answer": str(res.get("answer") or ""), "mode": "desktop · window", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "set_brightness":
+        res = desktop_mod.set_macos_brightness(direction=str(a.get("direction") or "up"), steps=int(a.get("steps") or 3))
+        return {"ok": bool(res.get("ok")), "answer": str(res.get("answer") or ""), "mode": "desktop · system", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "list_running_apps":
+        res = desktop_mod.list_running_apps()
+        return {"ok": bool(res.get("ok")), "answer": str(res.get("answer") or ""), "mode": "desktop · app", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "get_wifi_info":
+        res = desktop_mod.get_macos_wifi_info()
+        return {"ok": bool(res.get("ok")), "answer": str(res.get("answer") or ""), "mode": "desktop · system", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
+
+    if t == "sleep_display":
+        res = desktop_mod.sleep_macos_display()
+        return {"ok": bool(res.get("ok")), "answer": str(res.get("answer") or ""), "mode": "desktop · system", "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO}
 
     if t == "screen_vision":
         cap = desktop_mod.capture_screen_jpeg_b64()
@@ -9766,13 +10070,28 @@ def plan_computer_actions_with_llm(question: str, brain_entry: dict[str, Any]) -
         "list_timers",
         "cancel_timers",
         "read_clipboard",
+        "copy_to_clipboard",
+        "search_files",
         "list_files",
         "open_file",
+        "reveal_in_finder",
+        "create_folder",
+        "create_file",
+        "move_file",
+        "rename_file",
+        "organize_folder",
+        "summarize_file",
+        "create_apple_note",
+        "manage_window",
+        "set_brightness",
+        "list_running_apps",
+        "get_wifi_info",
+        "sleep_display",
         "screen_vision",
         "lock_screen",
     }
 
-    def _validate(obj: Any) -> tuple[bool, str]:
+    def _validate(obj: Any) -> tuple[bool, Any]:
         if not isinstance(obj, dict):
             return False, "Root must be a JSON object."
         if not isinstance(obj.get("use_tools"), bool):
@@ -9780,12 +10099,12 @@ def plan_computer_actions_with_llm(question: str, brain_entry: dict[str, Any]) -
         acts = obj.get("actions")
         if not isinstance(acts, list):
             return False, "Missing list 'actions'."
-        for item in acts[:4]:
+        for item in acts[:5]:
             if not isinstance(item, dict) or str(item.get("tool") or "").strip().lower() not in allowed_tools:
                 return False, "Each action must have an allowed 'tool' name."
             if "args" in item and not isinstance(item["args"], dict):
                 return False, "'args' must be a JSON object."
-        return True, ""
+        return True, obj
 
     try:
         plan = call_brain_structured_json(
@@ -9801,7 +10120,7 @@ def plan_computer_actions_with_llm(question: str, brain_entry: dict[str, Any]) -
     if not isinstance(plan, dict) or not plan.get("use_tools"):
         return []
     out: list[dict[str, Any]] = []
-    for item in (plan.get("actions") or [])[:4]:
+    for item in (plan.get("actions") or [])[:5]:
         if isinstance(item, dict):
             t_name = str(item.get("tool") or "").strip().lower()
             if t_name in allowed_tools:
@@ -12490,6 +12809,8 @@ class JarvisHandler(BaseHTTPRequestHandler):
                         extra_d["active_timers"] = dres["active_timers"]
                     if dres.get("default_music_app"):
                         extra_d["default_music_app"] = dres["default_music_app"]
+                    if dres.get("files"):
+                        extra_d["files"] = dres["files"]
                     _record_and_reply(str(dres.get("answer") or ""), extra_d)
 
                 # Count whether the user chained 2+ distinct desktop commands in one sentence
@@ -12500,8 +12821,11 @@ class JarvisHandler(BaseHTTPRequestHandler):
                     for pat in (
                         r"\b(?:open|launch)\s+(?!google\s+for\b)(?:chrome|vs\s*code|vscode|discord|terminal|notes|calculator|spotify|youtube|github|gmail|notion)\b",
                         r"\bplay\s+(?!music\b)[a-z0-9]",
-                        r"\b(?:volume|mute|unmute|dark\s+mode|light\s+mode|screenshot)\b",
+                        r"\b(?:volume|mute|unmute|dark\s+mode|light\s+mode|screenshot|brightness)\b",
                         r"\b(?:timer|pomodoro)\b",
+                        r"\b(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory|file)\b",
+                        r"\b(?:move|rename|organize)\s+(?:the\s+|my\s+)?(?:file|folder|downloads?|desktop)\b",
+                        r"\b(?:left\s+half|right\s+half|maximize|minimize)\b",
                     )
                     if re.search(pat, _q_low_multi)
                 )
@@ -12509,6 +12833,22 @@ class JarvisHandler(BaseHTTPRequestHandler):
 
                 # 1. Deterministic single-action Everyday Desktop Pilot (fast <10ms, zero hijacking of Mail/WhatsApp/Notes/Web)
                 if not _looks_multistep_desktop:
+                    with STATE.lock:
+                        _cached_files_snap = list(STATE.get("last_found_files") or [])
+                    mac_lazy = desktop_mod.detect_mac_files_and_lazy_intent(question, cached_files=_cached_files_snap)
+                    if mac_lazy is not None:
+                        tool_nm = str(mac_lazy["tool"])
+                        tool_args = {k: v for k, v in mac_lazy.items() if k != "tool"}
+                        _reply_from_desktop_result(
+                            execute_desktop_tool_action(
+                                tool_nm,
+                                tool_args,
+                                brain_entry=brain_entry,
+                                question=question,
+                            )
+                        )
+                        return
+
                     chg_music = desktop_mod.detect_change_music_app_intent(question)
                     if chg_music is not None:
                         _reply_from_desktop_result(
@@ -12707,6 +13047,14 @@ class JarvisHandler(BaseHTTPRequestHandler):
                 else:
                     # 3. Universal LLM Tool-Calling Agent (gives Gemini / Claude / ChatGPT / Groq / Ollama
                     #    policy-enforced computer access for multi-step or free-form desktop requests!)
+                    _has_local_mac_hint = bool(
+                        re.search(
+                            r"\b(?:folder|directory|desktop|downloads?|documents?|finder|file|files|pdf|pdfs|"
+                            r"apple\s+note|window|brightness|clipboard|wi-?fi|my\s+mac)\b",
+                            question,
+                            re.IGNORECASE,
+                        )
+                    )
                     _should_try_llm_tools = (
                         _looks_multistep_desktop
                         or (
@@ -12714,7 +13062,7 @@ class JarvisHandler(BaseHTTPRequestHandler):
                             and not PRIVATE_PERSONAL_RE.search(question)
                             and not META_IDENTITY_RE.search(question)
                             and not matches_note_title_or_topic(notes, question)
-                            and not is_freshness_web_query(question)
+                            and (_has_local_mac_hint or not is_freshness_web_query(question))
                             and not OPINION_BANTER_RE.search(question)
                         )
                     )
