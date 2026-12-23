@@ -35,6 +35,8 @@ creator_studio/thumbnails/*
 !creator_studio/thumbnails/.gitkeep
 creator_studio/characters/
 creator_studio/projects/
+creator_studio/audio/music/*
+creator_studio/audio/sfx/*
 remotion_studio/public/*
 !remotion_studio/public/.gitkeep
 

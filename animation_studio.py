@@ -1143,33 +1143,109 @@ def extract_mouth_envelope_30fps(audio_path: Path, ffmpeg_bin: str | None, fps: 
     return [round(min(1.0, max(0.0, (r / peak) ** 0.72)), 2) for r in raw_rms]
 
 
-def _synthesize_sfx_wav(sfx_kind: str, out_wav: Path, ffmpeg_bin: str) -> bool:
-    """Generate clean procedural SFX (vine_boom, whoosh, level_up, chime) via FFmpeg lavfi at $0 cost."""
+def _find_custom_audio_file(audio_root: Path, *rel_candidates: str) -> Path | None:
+    """Find the first user-supplied MP3/WAV/M4A asset inside creator_studio/audio/."""
+    exts = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
+    for rel in rel_candidates:
+        target = audio_root / rel
+        if target.is_file() and target.suffix.lower() in exts:
+            return target.resolve()
+        if target.is_dir():
+            for p in sorted(target.iterdir()):
+                if p.is_file() and p.suffix.lower() in exts:
+                    return p.resolve()
+    return None
+
+
+def ensure_audio_asset_dirs(studio_dir: Path | None = None) -> Path:
+    """Create drop-in creator_studio/audio/ folders for real Instagram music & SFX."""
+    base = (studio_dir or (Path(__file__).resolve().parent / "creator_studio")) / "audio"
+    for sub in (
+        "sfx",
+        "music",
+        "music/pixar_comedy",
+        "music/blocky_relatable",
+        "music/roblox_litrpg",
+    ):
+        (base / sub).mkdir(parents=True, exist_ok=True)
+    readme = base / "README.txt"
+    if not readme.is_file():
+        readme.write_text(
+            "JARVIS Studio v2 Audio Library (Drop-In Real Music & SFX)\n"
+            "=========================================================\n"
+            "Drop any royalty-free or trending MP3/WAV files here — JARVIS automatically\n"
+            "mixes them in with broadcast voice EQ and automatic music ducking:\n\n"
+            "  music/pixar_comedy/      -> slowed-reverb / playful comedy tracks\n"
+            "  music/blocky_relatable/  -> upbeat quirky / lo-fi tracks\n"
+            "  music/roblox_litrpg/     -> epic dark fantasy / phonk / orchestral tracks\n"
+            "  sfx/vine_boom.mp3        -> real sub-bass boom\n"
+            "  sfx/whoosh.mp3           -> real cinematic whoosh\n"
+            "  sfx/level_up.mp3         -> real RPG level-up chime\n"
+            "  sfx/chime.mp3            -> notification/sparkle chime\n",
+            encoding="utf-8",
+        )
+    return base
+
+
+def _synthesize_sfx_wav(
+    sfx_kind: str,
+    out_wav: Path,
+    ffmpeg_bin: str,
+    audio_root: Path | None = None,
+) -> bool:
+    """
+    Use a real drop-in SFX MP3/WAV from creator_studio/audio/sfx/<kind>.* when present;
+    otherwise synthesize a mastered, EQ-shaped, reverb-tailed SFX via FFmpeg.
+    """
     kind = str(sfx_kind or "none").lower()
     if kind == "none":
         return False
+
+    if audio_root is not None:
+        custom = _find_custom_audio_file(
+            audio_root,
+            f"sfx/{kind}.mp3",
+            f"sfx/{kind}.wav",
+            f"sfx/{kind}.m4a",
+            f"sfx/{kind}",
+        )
+        if custom is not None:
+            conv = subprocess.run(
+                [ffmpeg_bin, "-y", "-v", "error", "-i", str(custom), "-ac", "2", "-ar", "44100", str(out_wav)],
+                capture_output=True,
+                check=False,
+                timeout=15,
+            )
+            if conv.returncode == 0 and out_wav.is_file():
+                return True
+
     if kind == "vine_boom":
-        # Punchy comedic sub-bass impact drop (130Hz -> 38Hz with fast exponential decay)
-        expr = "0.72*sin(2*PI*(38+95*exp(-11*t))*t)*exp(-4.2*t)+0.22*sin(2*PI*55*t)*exp(-3.0*t)"
-        dur = "0.65"
+        # Deep cinematic thump (no harsh beep): sub-drop + lowpass + soft room tail
+        expr = "tanh(1.8*(0.85*sin(2*PI*(34+98*exp(-12*t))*t)*exp(-3.4*t)+0.25*sin(2*PI*52*t)*exp(-2.6*t)))*0.78"
+        dur = "0.95"
+        post_af = "lowpass=f=185,bass=g=5:f=60,aecho=0.8:0.45:75|150:0.28|0.14"
     elif kind == "whoosh":
-        # Fast band-shaped cinematic air swish
-        expr = "0.32*(random(0)-0.5)*sin(PI*t/0.35)*sin(PI*t/0.35)"
-        dur = "0.35"
+        # Smooth band-passed cinematic air swoosh with stereo tail
+        expr = "0.45*(random(0)-0.5)*pow(sin(PI*t/0.38),2)"
+        dur = "0.42"
+        post_af = "highpass=f=280,lowpass=f=2100,aecho=0.8:0.4:45:0.22"
     elif kind == "level_up":
-        # Bright ascending RPG arpeggio chime (C5 -> E5 -> G5 -> C6)
+        # Warm shimmering RPG crystal arpeggio (C5-E5-G5-B5-C6) with soft reverb
         expr = (
-            "0.32*("
-            "between(t,0,0.12)*sin(2*PI*523.25*t)*exp(-6*t)+"
-            "between(t,0.09,0.24)*sin(2*PI*659.25*t)*exp(-6*(t-0.09))+"
-            "between(t,0.18,0.36)*sin(2*PI*783.99*t)*exp(-5*(t-0.18))+"
-            "between(t,0.27,0.65)*sin(2*PI*1046.5*t)*exp(-4.5*(t-0.27))"
+            "0.22*("
+            "between(t,0,0.22)*sin(2*PI*523.25*t)*exp(-5.5*t)+"
+            "between(t,0.08,0.32)*sin(2*PI*659.25*t)*exp(-5.0*(t-0.08))+"
+            "between(t,0.16,0.44)*sin(2*PI*783.99*t)*exp(-4.8*(t-0.16))+"
+            "between(t,0.24,0.68)*sin(2*PI*1046.5*t)*exp(-3.8*(t-0.24))+"
+            "between(t,0.24,0.68)*0.45*sin(2*PI*1567.98*t)*exp(-4.8*(t-0.24))"
             ")"
         )
-        dur = "0.68"
+        dur = "0.95"
+        post_af = "highpass=f=260,lowpass=f=4800,aecho=0.8:0.55:80|160:0.32|0.18"
     elif kind in ("chime", "gasp"):
-        expr = "0.28*sin(2*PI*880*t)*exp(-7*t)+0.18*sin(2*PI*1320*t)*exp(-8*t)"
-        dur = "0.42"
+        expr = "0.22*sin(2*PI*880*t)*exp(-6.5*t)+0.14*sin(2*PI*1318.5*t)*exp(-7.2*t)"
+        dur = "0.60"
+        post_af = "lowpass=f=4200,aecho=0.8:0.5:70:0.26"
     else:
         return False
 
@@ -1177,6 +1253,7 @@ def _synthesize_sfx_wav(sfx_kind: str, out_wav: Path, ffmpeg_bin: str) -> bool:
         [
             ffmpeg_bin, "-y", "-v", "error",
             "-f", "lavfi", "-i", f"aevalsrc='{expr}':s=44100:d={dur}",
+            "-af", post_af,
             "-ac", "2", "-ar", "44100",
             str(out_wav),
         ],
@@ -1378,45 +1455,41 @@ def synthesize_multi_character_track(
             timeout=60,
         )
 
-        # Optional subtle ambient music pulse bed (very quiet -26dB under voices) + procedural SFX hits
+        # Broadcast voice mastering chain (clean lows, warm chest, crisp phone clarity, punchy compression)
+        audio_root = ensure_audio_asset_dirs()
         mix_inputs: list[str] = ["-i", str(dialogue_wav)]
-        filter_parts: list[str] = ["[0:a]volume=1.18[dlg]"]
+        filter_parts: list[str] = [
+            "[0:a]highpass=f=85,bass=g=2.4:f=145,treble=g=2.2:f=4200,"
+            "acompressor=threshold=-18dB:ratio=3:attack=8:release=110,volume=1.12[dlg]"
+        ]
         mix_labels: list[str] = ["[dlg]"]
         in_idx = 1
 
-        # Ambient background bed tailored by preset
-        bed_wav = tmp / "ambient_bed.wav"
-        if style == "roblox_litrpg":
-            bed_expr = "0.045*sin(2*PI*65.4*t)+0.025*sin(2*PI*130.8*t)*(0.5+0.5*sin(2*PI*2*t))"
-        elif style == "blocky_relatable":
-            bed_expr = "0.032*sin(2*PI*220*t)*sin(PI*mod(t,0.5)/0.5)+0.022*sin(2*PI*330*t)"
-        else:
-            bed_expr = "0.032*sin(2*PI*110*t)+0.02*sin(2*PI*164.8*t)*(0.6+0.4*sin(2*PI*0.7*t))"
-        p_bed = subprocess.run(
-            [
-                ffmpeg_bin, "-y", "-v", "error",
-                "-f", "lavfi", "-i", f"aevalsrc='{bed_expr}':s=44100:d={total_dur:.2f}",
-                "-af", "lowpass=f=480,volume=0.35",
-                "-ac", "2", "-ar", "44100",
-                str(bed_wav),
-            ],
-            capture_output=True,
-            check=False,
-            timeout=30,
-        )
-        if p_bed.returncode == 0 and bed_wav.is_file():
-            mix_inputs.extend(["-i", str(bed_wav)])
-            filter_parts.append(f"[{in_idx}:a]volume=0.42[bed]")
+        # Real drop-in music track from creator_studio/audio/music/<style>/ (or /music/)
+        # ZERO ugly sine-wave drone when no real track is supplied!
+        music_file = _find_custom_audio_file(audio_root, f"music/{style}", "music")
+        music_used = ""
+        if music_file is not None:
+            fade_out_st = max(0.2, total_dur - 1.4)
+            mix_inputs.extend(["-stream_loop", "-1", "-i", str(music_file)])
+            # Keep music cleanly tucked under dialogue with soft fade-in/out
+            filter_parts.append(
+                f"[{in_idx}:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
+                f"highpass=f=60,lowpass=f=12000,"
+                f"afade=t=in:st=0:d=0.4,afade=t=out:st={fade_out_st:.2f}:d=1.3,"
+                f"volume=0.22[bed]"
+            )
             mix_labels.append("[bed]")
             in_idx += 1
+            music_used = music_file.name
 
         # Add each SFX cue delayed to exact millisecond of its shot cut
         for s_i, (t_sec, s_kind) in enumerate(sfx_events[:12]):
             sfx_w = tmp / f"sfx_{s_i:02d}_{s_kind}.wav"
-            if _synthesize_sfx_wav(s_kind, sfx_w, ffmpeg_bin):
+            if _synthesize_sfx_wav(s_kind, sfx_w, ffmpeg_bin, audio_root=audio_root):
                 delay_ms = max(0, int(round(t_sec * 1000)))
                 mix_inputs.extend(["-i", str(sfx_w)])
-                vol = "0.52" if s_kind == "vine_boom" else "0.42"
+                vol = "0.46" if s_kind == "vine_boom" else "0.34"
                 filter_parts.append(f"[{in_idx}:a]adelay={delay_ms}|{delay_ms},volume={vol}[sfx{s_i}]")
                 mix_labels.append(f"[sfx{s_i}]")
                 in_idx += 1
@@ -1424,7 +1497,7 @@ def synthesize_multi_character_track(
         amix_in = "".join(mix_labels)
         filter_parts.append(
             f"{amix_in}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0,"
-            "alimiter=limit=0.95[aout]"
+            "loudnorm=I=-14:TP=-1.5:LRA=7[aout]"
         )
 
         mix_cmd = [
