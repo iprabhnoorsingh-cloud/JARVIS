@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import platform_bridge
+import sound_engine
 import style_profile
 
 VALID_ANIMATION_STYLES = ("pixar_comedy", "blocky_relatable", "roblox_litrpg", "classic")
@@ -1219,49 +1220,7 @@ def _synthesize_sfx_wav(
             if conv.returncode == 0 and out_wav.is_file():
                 return True
 
-    if kind == "vine_boom":
-        # Deep cinematic thump (no harsh beep): sub-drop + lowpass + soft room tail
-        expr = "tanh(1.8*(0.85*sin(2*PI*(34+98*exp(-12*t))*t)*exp(-3.4*t)+0.25*sin(2*PI*52*t)*exp(-2.6*t)))*0.78"
-        dur = "0.95"
-        post_af = "lowpass=f=185,bass=g=5:f=60,aecho=0.8:0.45:75|150:0.28|0.14"
-    elif kind == "whoosh":
-        # Smooth band-passed cinematic air swoosh with stereo tail
-        expr = "0.45*(random(0)-0.5)*pow(sin(PI*t/0.38),2)"
-        dur = "0.42"
-        post_af = "highpass=f=280,lowpass=f=2100,aecho=0.8:0.4:45:0.22"
-    elif kind == "level_up":
-        # Warm shimmering RPG crystal arpeggio (C5-E5-G5-B5-C6) with soft reverb
-        expr = (
-            "0.22*("
-            "between(t,0,0.22)*sin(2*PI*523.25*t)*exp(-5.5*t)+"
-            "between(t,0.08,0.32)*sin(2*PI*659.25*t)*exp(-5.0*(t-0.08))+"
-            "between(t,0.16,0.44)*sin(2*PI*783.99*t)*exp(-4.8*(t-0.16))+"
-            "between(t,0.24,0.68)*sin(2*PI*1046.5*t)*exp(-3.8*(t-0.24))+"
-            "between(t,0.24,0.68)*0.45*sin(2*PI*1567.98*t)*exp(-4.8*(t-0.24))"
-            ")"
-        )
-        dur = "0.95"
-        post_af = "highpass=f=260,lowpass=f=4800,aecho=0.8:0.55:80|160:0.32|0.18"
-    elif kind in ("chime", "gasp"):
-        expr = "0.22*sin(2*PI*880*t)*exp(-6.5*t)+0.14*sin(2*PI*1318.5*t)*exp(-7.2*t)"
-        dur = "0.60"
-        post_af = "lowpass=f=4200,aecho=0.8:0.5:70:0.26"
-    else:
-        return False
-
-    proc = subprocess.run(
-        [
-            ffmpeg_bin, "-y", "-v", "error",
-            "-f", "lavfi", "-i", f"aevalsrc='{expr}':s=44100:d={dur}",
-            "-af", post_af,
-            "-ac", "2", "-ar", "44100",
-            str(out_wav),
-        ],
-        capture_output=True,
-        check=False,
-        timeout=15,
-    )
-    return proc.returncode == 0 and out_wav.is_file()
+    return sound_engine.generate_sfx_wav(kind, out_wav)
 
 
 def _synthesize_single_shot_audio(
@@ -1365,9 +1324,17 @@ def synthesize_multi_character_track(
         for idx, sc in enumerate(scenes):
             speaker_id = str(sc.get("speaker") or "ravi").strip().lower()
             char_info = cast_map.get(speaker_id) or next(iter(cast_map.values()), DEFAULT_CAST[0])
-            voice_cfg = char_info.get("voice") if isinstance(char_info.get("voice"), dict) else {}
+            voice_cfg = dict(char_info.get("voice") if isinstance(char_info.get("voice"), dict) else {})
+            # Tight, punchy storyteller cadence modeled on @tiktokstory421 reference audio
+            if style == "roblox_litrpg":
+                voice_cfg["rate"] = "+14%"
+                if speaker_id in ("kai", "narrator"):
+                    voice_cfg["edge"] = "en-US-AndrewNeural"
+                    voice_cfg["pitch"] = "+2Hz"
             dialogue = str(sc.get("dialogue") or sc.get("narration") or "").strip()
-            pause_after = max(0.08, min(2.2, float(sc.get("pause_after_sec", 0.18 if dialogue else 1.2))))
+            default_pause = 0.08 if (style == "roblox_litrpg" and dialogue) else (0.14 if dialogue else 1.1)
+            raw_pause = float(sc.get("pause_after_sec", default_pause))
+            pause_after = min(raw_pause, 0.14) if (style == "roblox_litrpg" and dialogue) else max(0.06, min(2.0, raw_pause))
 
             explicit_hl: dict[str, str] = {}
             for h in (sc.get("highlight_words") or []):
@@ -1397,15 +1364,27 @@ def synthesize_multi_character_track(
 
                 for w in shot_words:
                     color = _pick_word_color(w["text"], style, explicit_hl)
+                    w_abs_start = round(shot_start + float(w["startSec"]), 3)
                     w_entry: dict[str, Any] = {
                         "text": w["text"],
-                        "startSec": round(shot_start + float(w["startSec"]), 3),
+                        "startSec": w_abs_start,
                         "endSec": round(shot_start + float(w["endSec"]), 3),
                         "speaker": speaker_id,
                     }
                     if color:
                         w_entry["color"] = color
                     all_words.append(w_entry)
+                    # Dynamic mid-line RPG SFX triggers right on key stat/twist words (@tiktokstory421 style!)
+                    if style == "roblox_litrpg" and len(sfx_events) < 16:
+                        wl = re.sub(r"[^a-z0-9]", "", w["text"].lower())
+                        if wl in ("legendary", "monarch", "srank", "godlike"):
+                            sfx_events.append((w_abs_start, "legendary"))
+                        elif wl in ("weaker", "penalty", "useless", "pathetic", "minus", "debuff"):
+                            sfx_events.append((w_abs_start, "debuff"))
+                        elif wl in ("absorbs", "absorbed", "steals", "stealing", "surged", "explodes", "x50", "x100", "500"):
+                            sfx_events.append((w_abs_start, "power_surge"))
+                        elif wl in ("stronger", "doubles", "triples", "x2", "x10", "upgrade", "leveled"):
+                            sfx_events.append((w_abs_start, "power_up"))
                 cursor += dur
             else:
                 dur = 0.0
@@ -1466,30 +1445,43 @@ def synthesize_multi_character_track(
         in_idx = 1
 
         # Real drop-in music track from creator_studio/audio/music/<style>/ (or /music/)
-        # ZERO ugly sine-wave drone when no real track is supplied!
+        # Otherwise generate a genuine catchy stereo synth RPG/comedy track via sound_engine.py!
         music_file = _find_custom_audio_file(audio_root, f"music/{style}", "music")
         music_used = ""
-        if music_file is not None:
-            fade_out_st = max(0.2, total_dur - 1.4)
+        if music_file is None:
+            gen_music_wav = tmp / f"generated_music_{style}.wav"
+            try:
+                music_file = sound_engine.generate_background_music(style, total_dur + 0.5, gen_music_wav)
+            except Exception:
+                music_file = None
+
+        if music_file is not None and music_file.is_file():
+            fade_out_st = max(0.2, total_dur - 1.3)
             mix_inputs.extend(["-stream_loop", "-1", "-i", str(music_file)])
-            # Keep music cleanly tucked under dialogue with soft fade-in/out
+            mus_vol = "0.28" if style == "roblox_litrpg" else "0.22"
             filter_parts.append(
                 f"[{in_idx}:a]atrim=0:{total_dur:.2f},asetpts=PTS-STARTPTS,"
-                f"highpass=f=60,lowpass=f=12000,"
-                f"afade=t=in:st=0:d=0.4,afade=t=out:st={fade_out_st:.2f}:d=1.3,"
-                f"volume=0.22[bed]"
+                f"highpass=f=45,lowpass=f=14000,"
+                f"afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_st:.2f}:d=1.2,"
+                f"volume={mus_vol}[bed]"
             )
             mix_labels.append("[bed]")
             in_idx += 1
             music_used = music_file.name
 
-        # Add each SFX cue delayed to exact millisecond of its shot cut
-        for s_i, (t_sec, s_kind) in enumerate(sfx_events[:12]):
+        # Deduplicate close SFX cues (<0.35s apart) so cues stay crisp, never muddy
+        sfx_events.sort(key=lambda pair: pair[0])
+        dedup_sfx: list[tuple[float, str]] = []
+        for t_s, s_k in sfx_events:
+            if not dedup_sfx or (t_s - dedup_sfx[-1][0]) >= 0.35:
+                dedup_sfx.append((t_s, s_k))
+
+        for s_i, (t_sec, s_kind) in enumerate(dedup_sfx[:16]):
             sfx_w = tmp / f"sfx_{s_i:02d}_{s_kind}.wav"
             if _synthesize_sfx_wav(s_kind, sfx_w, ffmpeg_bin, audio_root=audio_root):
                 delay_ms = max(0, int(round(t_sec * 1000)))
                 mix_inputs.extend(["-i", str(sfx_w)])
-                vol = "0.46" if s_kind == "vine_boom" else "0.34"
+                vol = "0.52" if s_kind in ("power_surge", "vine_boom") else "0.42"
                 filter_parts.append(f"[{in_idx}:a]adelay={delay_ms}|{delay_ms},volume={vol}[sfx{s_i}]")
                 mix_labels.append(f"[sfx{s_i}]")
                 in_idx += 1
