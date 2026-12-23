@@ -33,6 +33,8 @@ creator_studio/renders/*
 !creator_studio/renders/.gitkeep
 creator_studio/thumbnails/*
 !creator_studio/thumbnails/.gitkeep
+creator_studio/characters/
+creator_studio/projects/
 remotion_studio/public/*
 !remotion_studio/public/.gitkeep
 

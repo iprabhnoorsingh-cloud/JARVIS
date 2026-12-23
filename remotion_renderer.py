@@ -28,6 +28,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+import animation_studio
 import platform_bridge
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -487,6 +488,238 @@ def render_code_video(
             audio_public_path.unlink(missing_ok=True)
         except Exception:
             pass
+
+
+def build_animated_reel_props(
+    *,
+    title: str,
+    style: str,
+    timed_scenes: list[dict[str, Any]],
+    words: list[dict[str, Any]],
+    cast_map: dict[str, dict[str, Any]],
+    duration_sec: float,
+    audio_public_name: str,
+    opening_banner: str = "",
+    part_number: int = 1,
+    shot_media_public: dict[int, dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Build typed ViralReelProps JSON for the Remotion `ViralReel` composition."""
+    norm_style = animation_studio.normalize_animation_style(style)
+    media_map = shot_media_public or {}
+    out_scenes: list[dict[str, Any]] = []
+
+    for idx, sc in enumerate(timed_scenes, start=1):
+        speaker = str(sc.get("speaker") or "ravi").lower()
+        chars = list(sc.get("characters_on_screen") or [speaker])
+        if speaker not in chars:
+            chars.insert(0, speaker)
+        m_files = media_map.get(idx) or {}
+        item: dict[str, Any] = {
+            "shotId": idx,
+            "startSec": round(float(sc.get("start_sec", 0.0)), 3),
+            "endSec": round(float(sc.get("end_sec", 2.5)), 3),
+            "speaker": speaker,
+            "dialogue": str(sc.get("dialogue") or sc.get("narration") or ""),
+            "emotion": str(sc.get("emotion") or "neutral"),
+            "camera": str(sc.get("camera") or "two_shot"),
+            "backdrop": str(sc.get("backdrop") or ("awakening_arena" if norm_style == "roblox_litrpg" else "tarmac_jet")),
+            "characters": chars[:3],
+            "sfx": str(sc.get("sfx") or "none"),
+            "mouthLevels": list(sc.get("mouthLevels") or []),
+        }
+        if isinstance(sc.get("rpg_stat"), dict) and sc["rpg_stat"].get("label"):
+            item["rpgStat"] = {
+                "label": str(sc["rpg_stat"]["label"]),
+                "value": str(sc["rpg_stat"].get("value") or "+1"),
+                "color": str(sc["rpg_stat"].get("color") or "#22c55e"),
+            }
+        if m_files.get("video"):
+            item["videoFile"] = m_files["video"]
+        if m_files.get("image"):
+            item["imageFile"] = m_files["image"]
+        out_scenes.append(item)
+
+    compact_cast: dict[str, dict[str, Any]] = {}
+    for cid, c in cast_map.items():
+        compact_cast[cid] = {
+            "id": cid,
+            "name": str(c.get("name") or cid.title()),
+            "role": str(c.get("role") or ""),
+            "avatar": c.get("avatar") if isinstance(c.get("avatar"), dict) else {},
+        }
+
+    total_dur = max(4.0, min(125.0, float(duration_sec) + 0.35))
+    return {
+        "title": title,
+        "style": norm_style,
+        "openingBanner": str(opening_banner or "").strip(),
+        "partNumber": int(part_number or 1),
+        "audioFile": audio_public_name,
+        "durationInSeconds": round(total_dur, 2),
+        "cast": compact_cast,
+        "scenes": out_scenes,
+        "words": words,
+    }
+
+
+def render_animated_reel(
+    *,
+    title: str,
+    style: str,
+    scenes: list[dict[str, Any]],
+    cast_map: dict[str, dict[str, Any]],
+    output_mp4: Path,
+    thumbnail_jpg: Path | None = None,
+    project_assets_dir: Path | None = None,
+    opening_banner: str = "",
+    part_number: int = 1,
+    studio_dir: Path = REMOTION_STUDIO_DIR,
+) -> dict[str, Any]:
+    """
+    Full Viral Animated Reel render (Characters + Multi-Voice Dialogue + 30fps Lip-Sync + SFX + Viral Captions):
+      - Automatically composites any Kling AI / Gemini Omni per-shot `.mp4` or `.png` files
+        found in `project_assets_dir/shots/shot_XX.*` when present.
+      - Otherwise renders expressive animated 3D-styled puppets in Remotion at $0 video tokens!
+    """
+    if not is_remotion_ready(studio_dir):
+        return {
+            "ok": False,
+            "error": f"Remotion studio is not installed at {studio_dir}. Run `npm install` in remotion_studio/.",
+        }
+
+    npx_bin = _find_bin("npx")
+    ffmpeg_bin = _find_bin("ffmpeg")
+    if not npx_bin:
+        return {"ok": False, "error": "npx not found on PATH."}
+
+    norm_style = animation_studio.normalize_animation_style(style)
+    output_mp4 = Path(output_mp4).resolve()
+    output_mp4.parent.mkdir(parents=True, exist_ok=True)
+    public_dir = studio_dir / "public"
+    public_dir.mkdir(parents=True, exist_ok=True)
+
+    run_tag = f"_jarvis_anim_{os.getpid()}_{abs(hash(title)) % 100000}"
+    audio_fname = f"{run_tag}.mp3"
+    audio_public_path = public_dir / audio_fname
+    copied_public_files: list[Path] = [audio_public_path]
+
+    try:
+        audio_res = animation_studio.synthesize_multi_character_track(
+            scenes,
+            cast_map,
+            audio_public_path,
+            style=norm_style,
+            fps=30,
+        )
+        duration_sec = float(audio_res["duration_sec"])
+        timed_scenes = list(audio_res["scenes"])
+        words = list(audio_res["words"])
+
+        # Auto-discover optional Kling AI / Gemini Omni per-shot MP4 or PNG files
+        shot_media_public: dict[int, dict[str, str]] = {}
+        ai_shots_used = 0
+        if project_assets_dir is not None:
+            discovered = animation_studio.discover_shot_media(project_assets_dir, len(timed_scenes))
+            for s_idx, files_dict in discovered.items():
+                pub_entry: dict[str, str] = {}
+                for media_key, src_p in files_dict.items():
+                    dst_name = f"{run_tag}_shot_{s_idx:02d}{src_p.suffix.lower()}"
+                    dst_p = public_dir / dst_name
+                    shutil.copy2(str(src_p), str(dst_p))
+                    copied_public_files.append(dst_p)
+                    pub_entry[media_key] = dst_name
+                if pub_entry:
+                    shot_media_public[s_idx] = pub_entry
+                    ai_shots_used += 1
+
+        props = build_animated_reel_props(
+            title=title,
+            style=norm_style,
+            timed_scenes=timed_scenes,
+            words=words,
+            cast_map=cast_map,
+            duration_sec=duration_sec,
+            audio_public_name=audio_fname,
+            opening_banner=opening_banner,
+            part_number=part_number,
+            shot_media_public=shot_media_public,
+        )
+
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, encoding="utf-8") as pf:
+            json.dump(props, pf, ensure_ascii=False)
+            props_file = Path(pf.name)
+
+        try:
+            cmd = [
+                npx_bin,
+                "remotion",
+                "render",
+                "src/index.ts",
+                "ViralReel",
+                str(output_mp4),
+                f"--props={props_file}",
+                "--log=error",
+            ]
+            browser_exe = _find_browser_executable()
+            if browser_exe:
+                cmd.append(f"--browser-executable={browser_exe}")
+
+            proc = subprocess.run(
+                cmd,
+                cwd=str(studio_dir),
+                env=_build_env(),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=420,
+            )
+            if proc.returncode != 0:
+                err_msg = (proc.stderr or proc.stdout or "Remotion ViralReel render failed")[-600:]
+                return {"ok": False, "error": f"Remotion ViralReel render failed: {err_msg}"}
+        finally:
+            try:
+                props_file.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        thumb_written = ""
+        if thumbnail_jpg is not None and ffmpeg_bin and output_mp4.is_file():
+            thumbnail_jpg = Path(thumbnail_jpg).resolve()
+            thumbnail_jpg.parent.mkdir(parents=True, exist_ok=True)
+            snap_t = min(2.4, max(0.5, duration_sec * 0.22))
+            subprocess.run(
+                [ffmpeg_bin, "-y", "-ss", f"{snap_t:.2f}", "-i", str(output_mp4), "-frames:v", "1", "-q:v", "2", str(thumbnail_jpg)],
+                capture_output=True,
+                check=False,
+                timeout=30,
+            )
+            if thumbnail_jpg.is_file():
+                thumb_written = str(thumbnail_jpg)
+
+        size_mb = round(output_mp4.stat().st_size / (1024 * 1024), 2) if output_mp4.is_file() else 0.0
+        final_dur = probe_media_duration(output_mp4) or props["durationInSeconds"]
+        return {
+            "ok": True,
+            "render_mode": "remotion_ai_cinema_composite" if ai_shots_used > 0 else "remotion_viral_animation",
+            "style": norm_style,
+            "tts_engine": audio_res["engine"],
+            "voices": audio_res["voices"],
+            "sfx_count": audio_res["sfx_count"],
+            "ai_shots_used": ai_shots_used,
+            "word_count": len(words),
+            "output_video_path": str(output_mp4),
+            "thumbnail_path": thumb_written,
+            "duration_sec": round(final_dur, 1),
+            "size_mb": size_mb,
+            "video_tokens_used": 0,
+            "timed_scenes": timed_scenes,
+        }
+    finally:
+        for p in copied_public_files:
+            try:
+                p.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def main(argv: list[str] | None = None) -> int:

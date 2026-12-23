@@ -1254,10 +1254,16 @@
       <div class="gpu-status-banner" id="studio-status-banner">Loading Studio status…</div>
 
       <form id="studio-script-form" style="display:flex;flex-direction:column;gap:8px;">
-        <div class="mem-section-head"><span>New Reel / Short Script (Free AI)</span></div>
-        <input class="mem-input" id="studio-topic-input" type="text" placeholder="Topic (e.g. 3 coding habits that save 10 hrs/wk)" required />
+        <div class="mem-section-head"><span>New Animated Reel / Short</span></div>
+        <select class="mem-input" id="studio-style-select" aria-label="Animation preset">
+          <option value="pixar_comedy">Pixar 3D Comedy Skit (@raydantoons)</option>
+          <option value="blocky_relatable">Blocky 3D Relatable Comedy (@thehussworld)</option>
+          <option value="roblox_litrpg">Roblox-Anime LitRPG Series (Part 1 + HUD)</option>
+          <option value="classic">Classic Explainer</option>
+        </select>
+        <input class="mem-input" id="studio-topic-input" type="text" placeholder="Topic (e.g. rich guy tries kicking owners off jet)" required />
         <div style="display:flex;gap:8px;">
-          <button class="mem-btn" id="btn-studio-script" type="submit" style="flex:1;">Generate Script</button>
+          <button class="mem-btn" id="btn-studio-script" type="submit" style="flex:1;">Generate Storyboard</button>
           <button class="mem-btn" id="btn-studio-ideas" type="button">5 Ideas</button>
         </div>
         <div class="mem-status-note" id="studio-action-status"></div>
@@ -3791,12 +3797,14 @@
           ev.preventDefault();
           const topic = (studioTopicInput.value || '').trim();
           if (!topic) return;
-          if (studioActionStatus) studioActionStatus.textContent = 'Writing timed Short script with active brain…';
+          const styleSel = document.getElementById('studio-style-select');
+          const style = styleSel ? styleSel.value : 'pixar_comedy';
+          if (studioActionStatus) studioActionStatus.textContent = 'Writing multi-character storyboard with active brain…';
           try {
             const r = await fetch('/creator/script', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ topic }),
+              body: JSON.stringify({ topic, style }),
             });
             const d = await r.json();
             if (studioActionStatus) studioActionStatus.textContent = d.ok ? `Scripted Reel #${d.project.id}: ${d.project.title}` : (d.error || 'Failed');

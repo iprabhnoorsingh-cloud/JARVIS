@@ -11050,6 +11050,19 @@ class JarvisHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if req_path == "/creator/characters":
+            style_f = str((qs.get("style") or [""])[0]).strip() or None
+            chars = CREATOR_STUDIO.cast_bible.list_characters(style=style_f)
+            self.send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "count": len(chars),
+                    "characters": chars,
+                    "styles": creator_mod.animation_studio.STYLE_LABELS,
+                },
+            )
+            return
         if req_path == "/creator/youtube/analytics":
             self.send_json(HTTPStatus.OK, CREATOR_STUDIO.fetch_youtube_analytics())
             return
@@ -11221,6 +11234,8 @@ class JarvisHandler(BaseHTTPRequestHandler):
             "/creator/ideas",
             "/creator/script",
             "/creator/render",
+            "/creator/part-two",
+            "/creator/characters",
             "/creator/youtube/auth",
             "/creator/youtube/stage-upload",
         )
@@ -11353,7 +11368,14 @@ class JarvisHandler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.OK if res_auth.get("ok") else HTTPStatus.BAD_REQUEST, res_auth)
             return
 
-        if parsed.path in ("/creator/ideas", "/creator/script", "/creator/render", "/creator/youtube/stage-upload"):
+        if parsed.path in (
+            "/creator/ideas",
+            "/creator/script",
+            "/creator/render",
+            "/creator/part-two",
+            "/creator/characters",
+            "/creator/youtube/stage-upload",
+        ):
             try:
                 clen = int(self.headers.get("Content-Length", "0"))
                 cbody = json.loads(self.rfile.read(clen).decode("utf-8")) if clen > 0 else {}
@@ -11364,6 +11386,14 @@ class JarvisHandler(BaseHTTPRequestHandler):
                 return
 
             _, active_b_entry = STATE.get_active_brain()
+            if parsed.path == "/creator/characters":
+                try:
+                    saved_char = CREATOR_STUDIO.cast_bible.upsert_character(cbody)
+                    self.send_json(HTTPStatus.OK, {"ok": True, "character": saved_char})
+                except Exception as exc:
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+
             if parsed.path == "/creator/ideas":
                 topic = str(cbody.get("topic") or "tech & productivity").strip()
                 cnt = int(cbody.get("count") or 5)
@@ -11383,8 +11413,10 @@ class JarvisHandler(BaseHTTPRequestHandler):
                 if not topic:
                     self.send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Please provide a 'topic'."})
                     return
-                dur = int(cbody.get("duration_seconds") or 40)
+                dur = int(cbody.get("duration_seconds") or 35)
                 plat = str(cbody.get("platform") or "youtube_shorts").strip()
+                style_req = str(cbody.get("style") or "pixar_comedy").strip()
+                part_no = int(cbody.get("part_number") or 1)
                 pid_opt = int(cbody["project_id"]) if cbody.get("project_id") else None
                 res_s = CREATOR_STUDIO.generate_script(
                     topic,
@@ -11393,8 +11425,26 @@ class JarvisHandler(BaseHTTPRequestHandler):
                     brain_entry=active_b_entry,
                     structured_json_caller=call_brain_structured_json,
                     project_id=pid_opt,
+                    style=style_req,
+                    part_number=part_no,
                 )
                 self.send_json(HTTPStatus.OK, res_s)
+                return
+
+            if parsed.path == "/creator/part-two":
+                pid = int(cbody.get("project_id") or 0)
+                if pid <= 0:
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Please specify a valid project_id."})
+                    return
+                try:
+                    res_p2 = CREATOR_STUDIO.generate_part_two(
+                        pid,
+                        brain_entry=active_b_entry,
+                        structured_json_caller=call_brain_structured_json,
+                    )
+                    self.send_json(HTTPStatus.OK, res_p2)
+                except Exception as exc:
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                 return
 
             if parsed.path == "/creator/render":
@@ -12312,6 +12362,92 @@ class JarvisHandler(BaseHTTPRequestHandler):
                         f"{spoken_bits}. Open the Studio panel or say 'write a reel script about ...' to script one."
                     )
                     _record_and_reply(reply_i, {"mode": "creator · ideas", "creator": res_i, "sources": []})
+                    return
+
+                if c_kind == "animated_reel":
+                    st_style = str(c_args.get("style") or "pixar_comedy")
+                    style_lbl = creator_mod.animation_studio.STYLE_LABELS.get(st_style, st_style)
+                    dur_s = 50 if st_style == "roblox_litrpg" else 32
+                    res_s = CREATOR_STUDIO.generate_script(
+                        c_args["topic"],
+                        duration_seconds=dur_s,
+                        brain_entry=brain_entry,
+                        structured_json_caller=call_brain_structured_json,
+                        style=st_style,
+                    )
+                    proj = res_s["project"]
+                    if c_args.get("auto_render"):
+                        res_r = CREATOR_STUDIO.render_short(int(proj["id"]))
+                        if res_r.get("ok"):
+                            voices_note = ", ".join(res_r.get("voices") or [])
+                            reply_ar = (
+                                f'Created and rendered {style_lbl} Reel #{proj["id"]} titled "{proj["title"]}" '
+                                f'({res_r.get("duration_sec")}s, {res_r.get("size_mb")} MB) with animated characters, '
+                                f'lip-sync, SFX, and viral captions at {Path(res_r["output_video_path"]).name}, sir.'
+                                + (f" Cast voices: {voices_note}." if voices_note else "")
+                                + f' Say "upload reel {proj["id"]} to YouTube" or "make part 2 of reel {proj["id"]}" next.'
+                            )
+                            _record_and_reply(reply_ar, {"mode": "creator · render", "creator": res_r, "sources": []})
+                            return
+                    reply_as = (
+                        f'Scripted {style_lbl} Reel #{proj["id"]} titled "{proj["title"]}" with '
+                        f'{len(proj.get("scenes") or [])} character shots and a Kling/Gemini AI Cinema manifest ready, sir. '
+                        f'Say "render reel {proj["id"]}" to build the animated 9:16 MP4.'
+                    )
+                    _record_and_reply(reply_as, {"mode": "creator · script", "creator": res_s, "sources": []})
+                    return
+
+                if c_kind == "part_two":
+                    parent_id = int(c_args["project_id"])
+                    try:
+                        res_p2 = CREATOR_STUDIO.generate_part_two(
+                            parent_id,
+                            brain_entry=brain_entry,
+                            structured_json_caller=call_brain_structured_json,
+                        )
+                    except Exception as exc:
+                        _record_and_reply(f"Could not create Part 2 from Reel #{parent_id}, sir: {exc}", {"mode": "creator · script", "sources": []})
+                        return
+                    proj2 = res_p2["project"]
+                    if c_args.get("auto_render"):
+                        res_r2 = CREATOR_STUDIO.render_short(int(proj2["id"]))
+                        if res_r2.get("ok"):
+                            reply_p2 = (
+                                f'Created and rendered Part {proj2.get("part_number", 2)} (Reel #{proj2["id"]}: "{proj2["title"]}", '
+                                f'{res_r2.get("duration_sec")}s) continuing Reel #{parent_id} at {Path(res_r2["output_video_path"]).name}, sir.'
+                            )
+                            _record_and_reply(reply_p2, {"mode": "creator · render", "creator": res_r2, "sources": []})
+                            return
+                    reply_p2s = (
+                        f'Scripted Part {proj2.get("part_number", 2)} as Reel #{proj2["id"]} ("{proj2["title"]}") continuing Reel #{parent_id}, sir. '
+                        f'Say "render reel {proj2["id"]}" to render it.'
+                    )
+                    _record_and_reply(reply_p2s, {"mode": "creator · script", "creator": res_p2, "sources": []})
+                    return
+
+                if c_kind == "cast_list":
+                    chars = CREATOR_STUDIO.cast_bible.list_characters()
+                    names_str = ", ".join(f'{c["name"]} ({c["style"]})' for c in chars[:10])
+                    _record_and_reply(
+                        f"Your recurring animation cast has {len(chars)} characters ready, sir: {names_str}. "
+                        'Say "add a character named <Name> for Pixar comedy as <role>" to add more.',
+                        {"mode": "creator · cast", "characters": chars, "sources": []},
+                    )
+                    return
+
+                if c_kind == "cast_add":
+                    saved_c = CREATOR_STUDIO.cast_bible.upsert_character(
+                        {
+                            "name": c_args["name"],
+                            "style": c_args.get("style") or "pixar_comedy",
+                            "role": c_args.get("description") or "Recurring Character",
+                            "archetype": c_args.get("description") or "",
+                        }
+                    )
+                    _record_and_reply(
+                        f'Added recurring character "{saved_c["name"]}" to your {creator_mod.animation_studio.STYLE_LABELS.get(saved_c["style"], saved_c["style"])} cast bible, sir.',
+                        {"mode": "creator · cast", "character": saved_c, "sources": []},
+                    )
                     return
 
                 if c_kind == "script":

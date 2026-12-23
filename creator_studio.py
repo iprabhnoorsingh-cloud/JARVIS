@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+import animation_studio
 import style_profile
 import platform_bridge
 import remotion_renderer
@@ -341,6 +342,8 @@ class CreatorStudio:
         self.raw_dir = self.studio_dir / "raw"
         self.renders_dir = self.studio_dir / "renders"
         self.thumbs_dir = self.studio_dir / "thumbnails"
+        self.projects_dir = self.studio_dir / "projects"
+        self.cast_bible = animation_studio.CastBible(self.studio_dir)
         self.client_secret_path = self.project_root / "youtube_client_secret.json"
         self.token_path = self.project_root / "youtube_token.json"
         self._lock = threading.Lock()
@@ -348,7 +351,7 @@ class CreatorStudio:
         self._init_db()
 
     def _ensure_dirs(self) -> None:
-        for d in (self.studio_dir, self.raw_dir, self.renders_dir, self.thumbs_dir):
+        for d in (self.studio_dir, self.raw_dir, self.renders_dir, self.thumbs_dir, self.projects_dir):
             d.mkdir(parents=True, exist_ok=True)
 
     def _connect(self) -> sqlite3.Connection:
@@ -381,11 +384,31 @@ class CreatorStudio:
                         youtube_video_id TEXT NOT NULL DEFAULT '',
                         privacy_status TEXT NOT NULL DEFAULT 'private',
                         scheduled_for TEXT NOT NULL DEFAULT '',
+                        style TEXT NOT NULL DEFAULT 'pixar_comedy',
+                        opening_banner TEXT NOT NULL DEFAULT '',
+                        part_number INTEGER NOT NULL DEFAULT 1,
+                        series_parent_id INTEGER NOT NULL DEFAULT 0,
+                        manifest_path TEXT NOT NULL DEFAULT '',
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL
                     )
                     """
                 )
+                # Safe non-destructive schema migration for existing SQLite databases
+                existing_cols = {
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(creator_projects)").fetchall()
+                }
+                migrations = [
+                    ("style", "TEXT NOT NULL DEFAULT 'pixar_comedy'"),
+                    ("opening_banner", "TEXT NOT NULL DEFAULT ''"),
+                    ("part_number", "INTEGER NOT NULL DEFAULT 1"),
+                    ("series_parent_id", "INTEGER NOT NULL DEFAULT 0"),
+                    ("manifest_path", "TEXT NOT NULL DEFAULT ''"),
+                ]
+                for col_name, col_def in migrations:
+                    if col_name not in existing_cols:
+                        conn.execute(f"ALTER TABLE creator_projects ADD COLUMN {col_name} {col_def}")
                 conn.commit()
             finally:
                 conn.close()
@@ -421,6 +444,11 @@ class CreatorStudio:
         thumbnail_path: str = "",
         privacy_status: str = "private",
         scheduled_for: str = "",
+        style: str = "pixar_comedy",
+        opening_banner: str = "",
+        part_number: int = 1,
+        series_parent_id: int = 0,
+        manifest_path: str = "",
     ) -> dict[str, Any]:
         clean_title = re.sub(r"\s+", " ", str(title or "")).strip()[:120]
         if not clean_title:
@@ -428,6 +456,7 @@ class CreatorStudio:
         plat = platform if platform in VALID_PLATFORMS else "youtube_shorts"
         st = status if status in VALID_STATUSES else "idea"
         priv = privacy_status if privacy_status in VALID_PRIVACY else "private"
+        norm_style = animation_studio.normalize_animation_style(style)
         now = _now_iso()
         with self._lock:
             conn = self._connect()
@@ -438,8 +467,9 @@ class CreatorStudio:
                         title, topic, platform, status, hook, script, scenes_json,
                         caption, hashtags_json, source_video_path, output_video_path,
                         srt_path, thumbnail_path, youtube_video_id, privacy_status,
-                        scheduled_for, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
+                        scheduled_for, style, opening_banner, part_number,
+                        series_parent_id, manifest_path, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         clean_title,
@@ -457,6 +487,11 @@ class CreatorStudio:
                         str(thumbnail_path or "").strip(),
                         priv,
                         str(scheduled_for or "").strip(),
+                        norm_style,
+                        str(opening_banner or "").strip()[:32],
+                        max(1, int(part_number or 1)),
+                        max(0, int(series_parent_id or 0)),
+                        str(manifest_path or "").strip(),
                         now,
                         now,
                     ),
@@ -500,13 +535,17 @@ class CreatorStudio:
             "title", "topic", "platform", "status", "hook", "script", "caption",
             "source_video_path", "output_video_path", "srt_path", "thumbnail_path",
             "youtube_video_id", "privacy_status", "scheduled_for",
+            "style", "opening_banner", "manifest_path",
         }
+        int_allowed = {"part_number", "series_parent_id"}
         updates: dict[str, Any] = {}
         for k, v in fields.items():
             if k == "scenes":
                 updates["scenes_json"] = json.dumps(v or [], ensure_ascii=False)
             elif k == "hashtags":
                 updates["hashtags_json"] = json.dumps(v or [], ensure_ascii=False)
+            elif k in int_allowed and v is not None:
+                updates[k] = int(v)
             elif k in allowed and v is not None:
                 updates[k] = str(v)
         if not updates:
@@ -632,117 +671,150 @@ class CreatorStudio:
         self,
         topic: str,
         *,
-        duration_seconds: int = 40,
+        duration_seconds: int = 35,
         platform: str = "youtube_shorts",
         brain_entry: dict[str, Any],
         structured_json_caller: Callable[..., Any],
         project_id: int | None = None,
+        style: str = "pixar_comedy",
+        part_number: int = 1,
+        series_parent_id: int = 0,
+        previous_summary: str = "",
     ) -> dict[str, Any]:
         clean_topic = str(topic or "").strip()
         if not clean_topic:
             raise ValueError("Please specify a topic for the Reel / Short script.")
-        dur = max(15, min(int(duration_seconds), 58))
+        norm_style = animation_studio.normalize_animation_style(style)
+        max_dur = 90 if norm_style == "roblox_litrpg" else 55
+        dur = max(18, min(int(duration_seconds), max_dur))
 
-        def _validate(obj: dict[str, Any]) -> tuple[bool, Any]:
-            title = style_profile.strip_ai_slop(str(obj.get("title") or "").strip())
-            hook = style_profile.strip_ai_slop(str(obj.get("hook") or "").strip())
-            caption = style_profile.strip_ai_slop(str(obj.get("caption") or "").strip())
-            raw_scenes = obj.get("scenes")
-            if not title or not hook:
-                return False, "Missing required 'title' or 'hook'."
-            if not isinstance(raw_scenes, list) or len(raw_scenes) < 2:
-                return False, "Provide at least 2 timed items in 'scenes'."
-            scenes: list[dict[str, Any]] = []
-            cursor = 0.0
-            for idx, sc in enumerate(raw_scenes[:10]):
-                if not isinstance(sc, dict):
-                    continue
-                narr = style_profile.strip_ai_slop(str(sc.get("narration") or "").strip())
-                on_scr = style_profile.strip_ai_slop(str(sc.get("on_screen_text") or narr[:42]).strip())
-                cue = str(sc.get("visual_cue") or "").strip()
-                if not narr:
-                    continue
-                try:
-                    st = float(sc.get("start_sec", cursor))
-                    en = float(sc.get("end_sec", st + 6.0))
-                except Exception:
-                    st, en = cursor, cursor + 6.0
-                if en <= st:
-                    en = st + 5.0
-                cursor = en
-                scenes.append(
-                    {
-                        "start_sec": round(st, 1),
-                        "end_sec": round(en, 1),
-                        "narration": narr,
-                        "on_screen_text": on_scr[:65],
-                        "visual_cue": cue[:140],
-                    }
+        cast = self.cast_bible.list_characters(norm_style)
+        cast_map = {str(c["id"]): c for c in self.cast_bible.list_characters(None)}
+
+        if norm_style != "classic":
+            sys_prompt, user_prompt = animation_studio.build_viral_script_prompts(
+                clean_topic,
+                style=norm_style,
+                cast=cast,
+                duration_seconds=dur,
+                part_number=part_number,
+                previous_summary=previous_summary,
+            )
+
+            def _validate_anim(obj: dict[str, Any]) -> tuple[bool, Any]:
+                return animation_studio.validate_viral_script_json(
+                    obj,
+                    style=norm_style,
+                    cast=cast,
+                    part_number=part_number,
                 )
-            if not scenes:
-                return False, "No valid narrated scenes found."
-            tags_raw = obj.get("hashtags")
-            tags: list[str] = []
-            if isinstance(tags_raw, list):
-                for t in tags_raw:
-                    ts = str(t or "").strip()
-                    if ts:
-                        tags.append(ts if ts.startswith("#") else f"#{re.sub(r'[^a-zA-Z0-9_]', '', ts)}")
-            if "#Shorts" not in tags:
-                tags.insert(0, "#Shorts")
-            return True, {
-                "title": title[:70],
-                "hook": hook[:220],
-                "scenes": scenes,
-                "caption": caption or f"{title} {' '.join(tags[:5])}",
-                "hashtags": tags[:8],
-            }
 
-        sys_prompt = (
-            f"You write high-retention {dur}-second vertical video scripts for YouTube Shorts and Instagram Reels. "
-            "Output ONLY valid JSON with keys: "
-            '{"title": "<=70 chars", "hook": "first 3s spoken hook", '
-            '"scenes": [{"start_sec": 0, "end_sec": 4, "narration": "spoken words", "on_screen_text": "3-6 punchy caption words", "visual_cue": "b-roll or framing note"}], '
-            '"caption": "short engaging post description", "hashtags": ["#Shorts", "#tag2", ...]}. '
-            "Write natural spoken prose with zero fluff, zero cliches, and crisp pacing."
-        )
-        user_prompt = f"Write a complete {dur}-second YouTube Short / Reel script about: {clean_topic}"
+            generated = structured_json_caller(brain_entry, sys_prompt, user_prompt, _validate_anim, max_retries=2)
+            if not generated:
+                generated = animation_studio.build_fallback_viral_script(
+                    clean_topic,
+                    style=norm_style,
+                    cast=cast,
+                    part_number=part_number,
+                )
+        else:
+            def _validate_classic(obj: dict[str, Any]) -> tuple[bool, Any]:
+                title = style_profile.strip_ai_slop(str(obj.get("title") or "").strip())
+                hook = style_profile.strip_ai_slop(str(obj.get("hook") or "").strip())
+                caption = style_profile.strip_ai_slop(str(obj.get("caption") or "").strip())
+                raw_scenes = obj.get("scenes")
+                if not title or not hook:
+                    return False, "Missing required 'title' or 'hook'."
+                if not isinstance(raw_scenes, list) or len(raw_scenes) < 2:
+                    return False, "Provide at least 2 timed items in 'scenes'."
+                scenes_c: list[dict[str, Any]] = []
+                cursor = 0.0
+                for sc in raw_scenes[:10]:
+                    if not isinstance(sc, dict):
+                        continue
+                    narr = style_profile.strip_ai_slop(str(sc.get("narration") or "").strip())
+                    on_scr = style_profile.strip_ai_slop(str(sc.get("on_screen_text") or narr[:42]).strip())
+                    cue = str(sc.get("visual_cue") or "").strip()
+                    if not narr:
+                        continue
+                    try:
+                        st = float(sc.get("start_sec", cursor))
+                        en = float(sc.get("end_sec", st + 6.0))
+                    except Exception:
+                        st, en = cursor, cursor + 6.0
+                    if en <= st:
+                        en = st + 5.0
+                    cursor = en
+                    scenes_c.append(
+                        {
+                            "start_sec": round(st, 1),
+                            "end_sec": round(en, 1),
+                            "narration": narr,
+                            "on_screen_text": on_scr[:65],
+                            "visual_cue": cue[:140],
+                        }
+                    )
+                if not scenes_c:
+                    return False, "No valid narrated scenes found."
+                tags_raw = obj.get("hashtags")
+                tags_c: list[str] = []
+                if isinstance(tags_raw, list):
+                    for t in tags_raw:
+                        ts = str(t or "").strip()
+                        if ts:
+                            tags_c.append(ts if ts.startswith("#") else f"#{re.sub(r'[^a-zA-Z0-9_]', '', ts)}")
+                if "#Shorts" not in tags_c:
+                    tags_c.insert(0, "#Shorts")
+                return True, {
+                    "title": title[:70],
+                    "hook": hook[:220],
+                    "scenes": scenes_c,
+                    "caption": caption or f"{title} {' '.join(tags_c[:5])}",
+                    "hashtags": tags_c[:8],
+                }
 
-        generated = structured_json_caller(brain_entry, sys_prompt, user_prompt, _validate, max_retries=2)
-        if not generated:
-            # Clean deterministic fallback if LLM is offline
-            generated = {
-                "title": f"{clean_topic[:55]} Explained Fast",
-                "hook": f"Here is the one thing about {clean_topic} that actually matters.",
-                "scenes": [
-                    {
-                        "start_sec": 0.0,
-                        "end_sec": 4.0,
-                        "narration": f"Here is the one thing about {clean_topic} that actually matters.",
-                        "on_screen_text": f"{clean_topic[:32]} — The Truth",
-                        "visual_cue": "Tight face-to-camera or bold kinetic opener",
-                    },
-                    {
-                        "start_sec": 4.0,
-                        "end_sec": 18.0,
-                        "narration": f"Most people overcomplicate {clean_topic}, when the core principle takes less than thirty seconds to apply.",
-                        "on_screen_text": "Stop overcomplicating it",
-                        "visual_cue": "Clean screen recording or diagram cutaway",
-                    },
-                    {
-                        "start_sec": 18.0,
-                        "end_sec": float(dur),
-                        "narration": f"Focus on one measurable step today, track the result, and save this Short so you can revisit it later.",
-                        "on_screen_text": "Save & try this today",
-                        "visual_cue": "Summary callout + subscribe cue",
-                    },
-                ],
-                "caption": f"Quick breakdown on {clean_topic}. #Shorts",
-                "hashtags": ["#Shorts", "#Productivity", "#Tech"],
-            }
+            sys_prompt = (
+                f"You write high-retention {dur}-second vertical video scripts for YouTube Shorts and Instagram Reels. "
+                "Output ONLY valid JSON with keys: "
+                '{"title": "<=70 chars", "hook": "first 3s spoken hook", '
+                '"scenes": [{"start_sec": 0, "end_sec": 4, "narration": "spoken words", "on_screen_text": "3-6 punchy caption words", "visual_cue": "b-roll or framing note"}], '
+                '"caption": "short engaging post description", "hashtags": ["#Shorts", "#tag2", ...]}. '
+                "Write natural spoken prose with zero fluff, zero cliches, and crisp pacing."
+            )
+            user_prompt = f"Write a complete {dur}-second YouTube Short / Reel script about: {clean_topic}"
+            generated = structured_json_caller(brain_entry, sys_prompt, user_prompt, _validate_classic, max_retries=2)
+            if not generated:
+                generated = {
+                    "title": f"{clean_topic[:55]} Explained Fast",
+                    "hook": f"Here is the one thing about {clean_topic} that actually matters.",
+                    "scenes": [
+                        {
+                            "start_sec": 0.0,
+                            "end_sec": 4.0,
+                            "narration": f"Here is the one thing about {clean_topic} that actually matters.",
+                            "on_screen_text": f"{clean_topic[:32]} — The Truth",
+                            "visual_cue": "Tight opener",
+                        },
+                        {
+                            "start_sec": 4.0,
+                            "end_sec": float(dur),
+                            "narration": f"Focus on one measurable step for {clean_topic} today and save this Short.",
+                            "on_screen_text": "Save & try this today",
+                            "visual_cue": "Closing callout",
+                        },
+                    ],
+                    "caption": f"Quick breakdown on {clean_topic}. #Shorts",
+                    "hashtags": ["#Shorts", "#Productivity", "#Tech"],
+                }
 
-        full_script = " ".join(sc["narration"] for sc in generated["scenes"]).strip()
-        srt_text = build_srt_from_scenes(generated["scenes"], fallback_script=full_script)
+        gen_scenes = list(generated.get("scenes") or [])
+        full_script = " ".join(
+            str(sc.get("dialogue") or sc.get("narration") or "").strip()
+            for sc in gen_scenes
+            if isinstance(sc, dict) and str(sc.get("dialogue") or sc.get("narration") or "").strip()
+        ).strip()
+        srt_text = build_srt_from_scenes(gen_scenes, fallback_script=full_script)
+        opening_banner = str(generated.get("opening_banner") or "").strip()
 
         if project_id is not None:
             proj = self.update_project(
@@ -753,9 +825,13 @@ class CreatorStudio:
                 status="scripted",
                 hook=generated["hook"],
                 script=full_script,
-                scenes=generated["scenes"],
+                scenes=gen_scenes,
                 caption=generated["caption"],
                 hashtags=generated["hashtags"],
+                style=norm_style,
+                opening_banner=opening_banner,
+                part_number=part_number,
+                series_parent_id=series_parent_id,
             )
             if proj is None:
                 raise ValueError(f"Creator project #{project_id} not found.")
@@ -767,9 +843,13 @@ class CreatorStudio:
                 status="scripted",
                 hook=generated["hook"],
                 script=full_script,
-                scenes=generated["scenes"],
+                scenes=gen_scenes,
                 caption=generated["caption"],
                 hashtags=generated["hashtags"],
+                style=norm_style,
+                opening_banner=opening_banner,
+                part_number=part_number,
+                series_parent_id=series_parent_id,
             )
 
         slug = f"reel_{proj['id']}_{_slugify(proj['title'])}"
@@ -778,25 +858,73 @@ class CreatorStudio:
         script_file = self.renders_dir / f"{slug}_script.txt"
         script_lines = [
             f"TITLE: {proj['title']}",
+            f"STYLE: {animation_studio.STYLE_LABELS.get(norm_style, norm_style)} (Part {part_number})",
             f"HOOK: {proj['hook']}",
             f"HASHTAGS: {' '.join(proj['hashtags'])}",
             "",
-            "SCENES:",
+            "STORYBOARD SHOTS:",
         ]
         for idx, sc in enumerate(proj["scenes"], start=1):
-            script_lines.append(
-                f"  [{sc['start_sec']}s - {sc['end_sec']}s] {sc['narration']}  |  TEXT: {sc['on_screen_text']}  |  VISUAL: {sc.get('visual_cue', '')}"
-            )
+            sp = sc.get("speaker") or "narrator"
+            dlg = sc.get("dialogue") or sc.get("narration") or "(silent reaction)"
+            emo = sc.get("emotion", "neutral")
+            cam = sc.get("camera", "two_shot")
+            vnote = sc.get("visual_prompt") or sc.get("visual_cue") or ""
+            script_lines.append(f"  Shot {idx} [{sp} | {emo} | {cam}]: {dlg}  ||  VISUAL: {vnote}")
         script_lines.extend(["", "CAPTION:", proj["caption"]])
         script_file.write_text("\n".join(script_lines) + "\n", encoding="utf-8")
 
-        proj = self.update_project(int(proj["id"]), srt_path=str(srt_file)) or proj
+        manifest_str = ""
+        if norm_style != "classic":
+            proj_assets_dir = self.projects_dir / f"reel_{proj['id']}"
+            manifest_p = animation_studio.build_ai_cinema_manifest(proj, cast_map, proj_assets_dir)
+            manifest_str = str(manifest_p)
+
+        proj = self.update_project(int(proj["id"]), srt_path=str(srt_file), manifest_path=manifest_str) or proj
         return {
             "ok": True,
             "project": proj,
+            "style": norm_style,
             "script_file": str(script_file),
             "srt_file": str(srt_file),
+            "manifest_path": manifest_str,
         }
+
+    def generate_part_two(
+        self,
+        parent_project_id: int,
+        *,
+        brain_entry: dict[str, Any],
+        structured_json_caller: Callable[..., Any],
+    ) -> dict[str, Any]:
+        """Generate the next serialized episode (Part 2, Part 3...) continuing a previous reel's cast & cliffhanger."""
+        parent = self.get_project(parent_project_id)
+        if parent is None:
+            raise ValueError(f"Parent Reel #{parent_project_id} not found.")
+        next_part = int(parent.get("part_number") or 1) + 1
+        prev_style = str(parent.get("style") or "roblox_litrpg")
+        prev_scenes = parent.get("scenes") or []
+        tail_lines = "; ".join(
+            f"{s.get('speaker', 'hero')}: {s.get('dialogue') or s.get('narration') or '(reaction)'}"
+            for s in prev_scenes[-3:]
+            if isinstance(s, dict)
+        )
+        prev_summary = (
+            f"Previous Episode: {parent['title']} (Part {next_part - 1})\n"
+            f"Topic: {parent.get('topic') or parent['title']}\n"
+            f"Ending beats: {tail_lines}"
+        )
+        return self.generate_script(
+            f"{parent.get('topic') or parent['title']} (Part {next_part} continuation)",
+            duration_seconds=50 if prev_style == "roblox_litrpg" else 32,
+            platform=str(parent.get("platform") or "youtube_shorts"),
+            brain_entry=brain_entry,
+            structured_json_caller=structured_json_caller,
+            style=prev_style,
+            part_number=next_part,
+            series_parent_id=int(parent["id"]),
+            previous_summary=prev_summary,
+        )
 
     # -------------------------------------------------------------------------
     # Local 9:16 Vertical Short Renderer (ffmpeg + optional macOS `say` voiceover)
@@ -942,21 +1070,47 @@ class CreatorStudio:
                 return {"ok": False, "error": "Project has no script text to synthesize. Generate a script first."}
 
             if remotion_renderer.is_remotion_ready():
-                rem_res = remotion_renderer.render_code_video(
-                    title=str(proj.get("title") or "JARVIS Short"),
-                    narration=narration,
-                    scenes=list(proj.get("scenes") or []),
-                    output_mp4=out_mp4,
-                    thumbnail_jpg=thumb_jpg,
-                    voice=remotion_renderer.DEFAULT_VOICE,
+                proj_style = str(proj.get("style") or "pixar_comedy")
+                proj_scenes = list(proj.get("scenes") or [])
+                is_animated_proj = (
+                    proj_style in ("pixar_comedy", "blocky_relatable", "roblox_litrpg")
+                    and any(isinstance(s, dict) and ("speaker" in s or "emotion" in s or "dialogue" in s) for s in proj_scenes)
                 )
+                if is_animated_proj:
+                    cast_map = {str(c["id"]): c for c in self.cast_bible.list_characters(None)}
+                    proj_assets_dir = self.projects_dir / f"reel_{proj['id']}"
+                    rem_res = remotion_renderer.render_animated_reel(
+                        title=str(proj.get("title") or "JARVIS Animated Reel"),
+                        style=proj_style,
+                        scenes=proj_scenes,
+                        cast_map=cast_map,
+                        output_mp4=out_mp4,
+                        thumbnail_jpg=thumb_jpg,
+                        project_assets_dir=proj_assets_dir,
+                        opening_banner=str(proj.get("opening_banner") or ""),
+                        part_number=int(proj.get("part_number") or 1),
+                    )
+                else:
+                    rem_res = remotion_renderer.render_code_video(
+                        title=str(proj.get("title") or "JARVIS Short"),
+                        narration=narration,
+                        scenes=proj_scenes,
+                        output_mp4=out_mp4,
+                        thumbnail_jpg=thumb_jpg,
+                        voice=remotion_renderer.DEFAULT_VOICE,
+                    )
                 if not rem_res.get("ok"):
-                    return {"ok": False, "error": str(rem_res.get("error") or "Remotion code-to-video render failed.")}
+                    return {"ok": False, "error": str(rem_res.get("error") or "Remotion render failed.")}
 
                 final_dur = float(rem_res.get("duration_sec") or 18.0)
-                if not srt_path.is_file():
+                if rem_res.get("timed_scenes"):
                     srt_path.write_text(
-                        build_srt_from_scenes(proj.get("scenes") or [], fallback_script=narration, total_duration=final_dur),
+                        build_srt_from_scenes(rem_res["timed_scenes"], fallback_script=narration, total_duration=final_dur),
+                        encoding="utf-8",
+                    )
+                elif not srt_path.is_file():
+                    srt_path.write_text(
+                        build_srt_from_scenes(proj_scenes, fallback_script=narration, total_duration=final_dur),
                         encoding="utf-8",
                     )
                 updated = self.update_project(
@@ -1372,6 +1526,35 @@ _CREATOR_UPLOAD_RE = re.compile(
 )
 
 
+_CREATOR_ANIMATED_REEL_RE = re.compile(
+    r"(?:make|create|generate|build|write|draft)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:new\s+)?"
+    r"(?P<style>(?:pixar(?:\s+3d)?|3d|comedy|funny|animated|cartoon|skit|blocky|lego|relatable|roblox(?:\s+anime)?|litrpg|anime\s+(?:rpg|litrpg|story)|isekai)"
+    r"(?:\s+(?:comedy|skit|cartoon|animated|story|rpg|litrpg|3d|relatable))*)\s+"
+    r"(?:youtube\s+short|short|reel|video|episode|story)(?P<script_only>\s+script)?\s+"
+    r"(?:about|on|for|where|with)\s+(?P<topic>.+)$",
+    re.IGNORECASE,
+)
+
+_CREATOR_PART_TWO_RE = re.compile(
+    r"(?:make|create|write|generate|continue)\s+(?:me\s+)?(?:the\s+)?(?:part\s+\d+|next\s+part|sequel)\s+"
+    r"(?:of|for|to)\s+(?:the\s+)?(?:youtube\s+)?(?:reel|short|project)\s*(?:#|number\s+)?(\d+)\b"
+    r"|\bcontinue\s+(?:the\s+)?(?:youtube\s+)?(?:reel|short|project)\s*(?:#|number\s+)?(\d+)\b",
+    re.IGNORECASE,
+)
+
+_CREATOR_CAST_LIST_RE = re.compile(
+    r"\b(?:show|list|who\s+are|view|check)\s+(?:my\s+|the\s+)?(?:character\s+cast|recurring\s+characters|reel\s+characters|studio\s+characters|characters|cast)\b",
+    re.IGNORECASE,
+)
+
+_CREATOR_CAST_ADD_RE = re.compile(
+    r"(?:add|create|make)\s+(?:a\s+)?(?:new\s+)?(?:recurring\s+)?character\s+(?:named|called)\s+"
+    r"(?P<name>[A-Za-z0-9 _\-]{2,32}?)(?:\s+(?:for|in)\s+(?P<style>pixar(?:\s+comedy)?|blocky(?:\s+relatable)?|roblox(?:\s+litrpg)?|comedy|anime|relatable))?"
+    r"(?:\s+(?:as|who\s+is|with)\s+(?P<desc>.+))?$",
+    re.IGNORECASE,
+)
+
+
 def detect_creator_intent(text: str) -> tuple[str, dict[str, Any]] | None:
     """Detect deterministic Creator Studio voice intents without hijacking personal actions."""
     q = str(text or "").strip().rstrip("?!.")
@@ -1388,6 +1571,25 @@ def detect_creator_intent(text: str) -> tuple[str, dict[str, Any]] | None:
         priv = "private" if priv_raw == "draft" else priv_raw
         return ("upload", {"project_id": int(m.group(1)), "privacy_status": priv})
 
+    m = _CREATOR_PART_TWO_RE.search(q)
+    if m:
+        pid = int(m.group(1) or m.group(2))
+        return ("part_two", {"project_id": pid, "auto_render": "script" not in low})
+
+    m = _CREATOR_CAST_ADD_RE.search(q)
+    if m:
+        return (
+            "cast_add",
+            {
+                "name": m.group("name").strip(),
+                "style": animation_studio.normalize_animation_style(m.group("style") or "pixar_comedy"),
+                "description": (m.group("desc") or "").strip(),
+            },
+        )
+
+    if _CREATOR_CAST_LIST_RE.search(q):
+        return ("cast_list", {})
+
     m = _CREATOR_RENDER_RE.search(q)
     if m:
         return ("render", {"project_id": int(m.group(1))})
@@ -1395,6 +1597,14 @@ def detect_creator_intent(text: str) -> tuple[str, dict[str, Any]] | None:
     m = _CREATOR_CLIP_RE.search(q)
     if m:
         return ("clip", {"filename": m.group(1)})
+
+    m = _CREATOR_ANIMATED_REEL_RE.search(q)
+    if m:
+        topic = m.group("topic").strip()
+        if topic:
+            style_norm = animation_studio.normalize_animation_style(m.group("style"))
+            auto_render = not bool(m.group("script_only")) and not re.match(r"^(?:write|draft)\b", low)
+            return ("animated_reel", {"topic": topic, "style": style_norm, "auto_render": auto_render})
 
     m = _CREATOR_SCRIPT_RE.search(q)
     if m:

@@ -5921,6 +5921,125 @@ class TestCreatorStudio(unittest.TestCase):
         self.assertEqual(res["video_tokens_used"], 0)
         mock_rem.assert_called_once()
 
+    def test_viral_animation_studio_v2_presets_cast_part_two_and_ai_cinema(self) -> None:
+        import animation_studio
+        import creator_studio as creator_mod
+        import remotion_renderer
+
+        # 1. Voice intent detection for all 3 viral presets, Part 2 continuation, and Cast Bible
+        self.assertEqual(
+            creator_mod.detect_creator_intent("make a Pixar comedy reel about flexing on a private jet"),
+            ("animated_reel", {"topic": "flexing on a private jet", "style": "pixar_comedy", "auto_render": True}),
+        )
+        self.assertEqual(
+            creator_mod.detect_creator_intent("make a Roblox LitRPG reel about a useless ash power"),
+            ("animated_reel", {"topic": "a useless ash power", "style": "roblox_litrpg", "auto_render": True}),
+        )
+        self.assertEqual(
+            creator_mod.detect_creator_intent("write a blocky relatable reel script about hostel roommates"),
+            ("animated_reel", {"topic": "hostel roommates", "style": "blocky_relatable", "auto_render": False}),
+        )
+        self.assertEqual(
+            creator_mod.detect_creator_intent("make part 2 of reel 4"),
+            ("part_two", {"project_id": 4, "auto_render": True}),
+        )
+        self.assertEqual(creator_mod.detect_creator_intent("show my characters"), ("cast_list", {}))
+        self.assertEqual(
+            creator_mod.detect_creator_intent("add a character named Zoya for Pixar comedy as sarcastic barista"),
+            ("cast_add", {"name": "Zoya", "style": "pixar_comedy", "description": "sarcastic barista"}),
+        )
+
+        # 2. Recurring Cast Bible HTTP & Voice endpoints
+        st_c, d_c = self._req("GET", "/creator/characters")
+        self.assertEqual(st_c, 200)
+        self.assertGreaterEqual(d_c["count"], 8)
+        self.assertIn("pixar_comedy", d_c["styles"])
+        self.assertIn("roblox_litrpg", d_c["styles"])
+
+        st_add, d_add = self._req("POST", "/chat", {"question": "add a character named Zoya for Pixar comedy as sarcastic barista"})
+        self.assertEqual(st_add, 200)
+        self.assertEqual(d_add["mode"], "creator · cast")
+        self.assertIsNotNone(self.studio.cast_bible.get_character("Zoya"))
+
+        # 3. Animated LitRPG Reel script -> auto-writes Kling/Gemini ai_cinema_manifest.json + routes render to render_animated_reel
+        fake_litrpg = animation_studio.build_fallback_viral_script(
+            "useless ash power",
+            style="roblox_litrpg",
+            cast=self.studio.cast_bible.list_characters("roblox_litrpg"),
+            part_number=1,
+        )
+        fake_mp4 = self.studio.renders_dir / "litrpg_part1.mp4"
+        fake_mp4.write_bytes(b"MP4_VIRAL_ANIM")
+
+        with mock.patch.object(server, "call_brain_structured_json", return_value=fake_litrpg), \
+             mock.patch("remotion_renderer.is_remotion_ready", return_value=True), \
+             mock.patch(
+                 "remotion_renderer.render_animated_reel",
+                 return_value={
+                     "ok": True,
+                     "render_mode": "remotion_viral_animation",
+                     "style": "roblox_litrpg",
+                     "voices": ["Kai (en-US-SteffanNeural)", "Lord Drax (en-US-RogerNeural)"],
+                     "sfx_count": 5,
+                     "ai_shots_used": 0,
+                     "output_video_path": str(fake_mp4),
+                     "thumbnail_path": "",
+                     "duration_sec": 26.5,
+                     "size_mb": 14.2,
+                     "video_tokens_used": 0,
+                 },
+             ) as mock_anim_render:
+            st_ar, d_ar = self._req("POST", "/chat", {"question": "make a Roblox LitRPG reel about a useless ash power"})
+        self.assertEqual(st_ar, 200)
+        self.assertEqual(d_ar["mode"], "creator · render")
+        mock_anim_render.assert_called_once()
+        proj1 = d_ar["creator"]["project"]
+        self.assertEqual(proj1["style"], "roblox_litrpg")
+        self.assertEqual(proj1["part_number"], 1)
+        self.assertTrue(Path(proj1["manifest_path"]).is_file())
+        manifest_data = json.loads(Path(proj1["manifest_path"]).read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(manifest_data["shots"]), 4)
+
+        # 4. Auto-discovery of Kling AI / Gemini Omni dropped shot clips -> builds videoFile into ViralReel props
+        shots_dir = Path(manifest_data["shots_dir"])
+        (shots_dir / "shot_01.mp4").write_bytes(b"KLING_PIXAR_CLIP")
+        discovered = animation_studio.discover_shot_media(shots_dir.parent, len(fake_litrpg["scenes"]))
+        self.assertIn(1, discovered)
+        self.assertIn("video", discovered[1])
+        vprops = remotion_renderer.build_animated_reel_props(
+            title=fake_litrpg["title"],
+            style="roblox_litrpg",
+            timed_scenes=fake_litrpg["scenes"],
+            words=[{"text": "DRAGON", "startSec": 1.0, "endSec": 1.5, "color": "#FF8C00"}],
+            cast_map={c["id"]: c for c in self.studio.cast_bible.list_characters(None)},
+            duration_sec=26.5,
+            audio_public_name="mix.mp3",
+            opening_banner="PART 1",
+            part_number=1,
+            shot_media_public={1: {"video": "run_shot_01.mp4"}},
+        )
+        self.assertEqual(vprops["scenes"][0]["videoFile"], "run_shot_01.mp4")
+        self.assertEqual(vprops["scenes"][0]["rpgStat"]["label"], "CLASS AWAKENED")
+
+        # 5. Part 2 continuation inherits style and links series_parent_id cleanly
+        fake_p2 = animation_studio.build_fallback_viral_script(
+            "useless ash power part 2",
+            style="roblox_litrpg",
+            cast=self.studio.cast_bible.list_characters("roblox_litrpg"),
+            part_number=2,
+        )
+        with mock.patch.object(server, "call_brain_structured_json", return_value=fake_p2):
+            st_p2, d_p2 = self._req("POST", "/creator/part-two", {"project_id": int(proj1["id"])})
+        self.assertEqual(st_p2, 200)
+        self.assertEqual(d_p2["project"]["part_number"], 2)
+        self.assertEqual(d_p2["project"]["series_parent_id"], int(proj1["id"]))
+        self.assertEqual(d_p2["project"]["style"], "roblox_litrpg")
+
+        # 6. Viewer HUD preset picker wired & single speechSynthesis.speak( gate preserved
+        html = (Path(__file__).resolve().parent / "viewer" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="studio-style-select"', html)
+        self.assertEqual(len(re.findall(r"speechSynthesis\.speak\s*\(", html)), 1)
+
 
 class TestGeminiApiAndPersistentChatMemory(unittest.TestCase):
     def test_persistent_chat_history_and_auto_memory_extraction(self) -> None:
