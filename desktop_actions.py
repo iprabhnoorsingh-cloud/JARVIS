@@ -1779,6 +1779,12 @@ def _resolve_safe_directory(location: str = "", *, create_if_subpath: bool = Fal
     if low in ("study", "study_docs"):
         return (PROJECT_ROOT / "study_docs").resolve()
 
+    if os.path.isabs(raw) or raw.startswith("/"):
+        cand = Path(raw).expanduser().resolve()
+        if _is_safe_user_path(cand) and (cand.is_dir() or create_if_subpath):
+            return cand
+        return None
+
     # Handle explicit nested path like "Desktop/COLLEGE/OS" or "~/Desktop/Hackathon"
     if raw.startswith("~/"):
         cand = Path(raw).expanduser().resolve()
@@ -2173,6 +2179,14 @@ def move_safe_file(source_query_or_path: str, dest_folder: str, source_folder: s
             "error": "Unsafe destination.",
         }
     dst_dir.mkdir(parents=True, exist_ok=True)
+    dst_dir_res = dst_dir.resolve()
+    src_res = src.resolve()
+    if src_res.is_dir() and (dst_dir_res == src_res or src_res in dst_dir_res.parents):
+        return {
+            "ok": False,
+            "answer": f'I cannot move folder "{src.name}" inside itself, sir.',
+            "error": "Cannot move folder into itself.",
+        }
     dst = (dst_dir / src.name).resolve()
     if dst == src:
         return {"ok": True, "from_path": str(src), "to_path": str(dst), "answer": f'"{src.name}" is already inside {dst_dir.name}, sir.'}
@@ -2591,6 +2605,72 @@ def detect_prohibited_delete_intent(text: str) -> bool:
     return bool(_DELETE_FILE_OR_FOLDER_RE.search(low))
 
 
+_CACHED_ITEM_REF_RE = re.compile(
+    r"^(?:it|that|this|that\s+(?:file|folder|directory|pdf|document|item)|"
+    r"the\s+(?:file|folder|directory|pdf|document|item)|"
+    r"the\s+(?:first|second|third|fourth|fifth|last)(?:\s+(?:one|file|folder|pdf|item))?|"
+    r"(?:#|number\s+|file\s+)\d+)$",
+    re.IGNORECASE,
+)
+
+
+def is_cached_item_reference(text: str) -> bool:
+    """Return True when text refers anaphorically to the most recently searched/found file or folder."""
+    s = re.sub(r"\s+", " ", str(text or "").strip(" \t\r\n.,!?\"'"))
+    return bool(not s or _CACHED_ITEM_REF_RE.match(s))
+
+
+def _parse_create_folder_clause(rest_raw: str, default_location: str = "Desktop") -> tuple[str, str]:
+    """
+    Parse the body after 'create/make a new folder ...' into (folder_name, location).
+    Supports 'called GOW', 'named GOW on Downloads', 'on Desktop called GOW',
+    'called GOW in the same folder', etc.
+    """
+    rest = str(rest_raw or "").strip(" .!?\"'")
+    loc = default_location or "Desktop"
+    nm = rest
+
+    def _norm_loc(raw_l: str) -> str:
+        s = str(raw_l or "").strip(" .!?\"'")
+        if re.match(r"^(?:the\s+)?same\s+(?:folder|directory|place)$|^here$|^there$", s, re.IGNORECASE):
+            return "__same_parent__"
+        return s
+
+    m_loc_first = re.match(
+        r"^(?:in|on|inside|under|at)\s+(?:my\s+|the\s+|this\s+)?(?P<loc2>.+?)\s+(?:called|named|with\s+(?:the\s+)?name|for)\s+(?P<name2>.+)$",
+        rest,
+        re.IGNORECASE,
+    )
+    m_loc_last = re.match(
+        r"^(?:(?:called|named|with\s+(?:the\s+)?name|for)\s+)?(?P<name1>.+?)\s+(?:in|on|inside|under|at)\s+(?:my\s+|the\s+|this\s+)?"
+        r"(?P<loc1>desktop|downloads?|documents?|movies|pictures|music|same\s+(?:folder|directory|place)|[A-Za-z0-9_\- /]+?(?:\s+folder)?)$",
+        rest,
+        re.IGNORECASE,
+    )
+    if m_loc_first:
+        loc = _norm_loc(m_loc_first.group("loc2"))
+        nm = m_loc_first.group("name2").strip(" .!?\"'")
+    elif m_loc_last:
+        nm = m_loc_last.group("name1").strip(" .!?\"'")
+        loc = _norm_loc(m_loc_last.group("loc1"))
+    else:
+        nm = re.sub(r"^(?:called|named|with\s+(?:the\s+)?name|for)\s+", "", rest, flags=re.IGNORECASE).strip(" .!?\"'")
+    nm = re.sub(r"^(?:called|named|with\s+(?:the\s+)?name)\s+", "", nm, flags=re.IGNORECASE).strip(" .!?\"'")
+    return nm, (loc or default_location or "Desktop")
+
+
+def _strip_compound_move_tail(mv_rest_raw: str) -> str:
+    """Extract the source item phrase from '... and add <src> in this/into it/inside'."""
+    s = str(mv_rest_raw or "").strip(" .!?\"'")
+    s = re.sub(
+        r"\s+(?:(?:to|into|inside|in)\s+(?:it|this|that(?:\s+(?:new\s+)?folder)?|there|here)|inside|in\s+there|in\s+here)(?:\s+too)?\s*$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    ).strip(" .!?\"'")
+    return s
+
+
 def _pick_cached_file(text: str, cached_files: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not cached_files:
         return None
@@ -2636,7 +2716,8 @@ _KNOWN_EXT_RE = re.compile(
 
 
 def _normalize_search_loc_and_type(loc_raw: str, ftype_raw: str, query_raw: str) -> tuple[str, str, str]:
-    loc = re.sub(r"^(?:my|the|this)\s+", "", str(loc_raw or "").strip(" .!?\"'"), flags=re.IGNORECASE).strip()
+    loc = re.sub(r"^(?:on|in|inside|through|across|from)\s+", "", str(loc_raw or "").strip(" .!?\"'"), flags=re.IGNORECASE).strip()
+    loc = re.sub(r"^(?:my|the|this)\s+", "", loc, flags=re.IGNORECASE).strip()
     if loc.lower() in ("mac", "macbook", "computer", "laptop", "pc", "system", "machine", "local files", "local storage", "local drive"):
         loc = ""
     else:
@@ -2702,13 +2783,13 @@ def detect_mac_files_and_lazy_intent(
     if detect_prohibited_delete_intent(cleaned):
         return {"tool": "prohibited_delete"}
 
-    # 1. Cached follow-ups on last found/created file ("open it", "open the first one", "show it in Finder", "move it to COLLEGE", "copy its path", "summarize that file")
+    # 1. Cached follow-ups on last found/created file ("open it", "open the first one", "show it in Finder", "move/add/put it to/in COLLEGE", "copy its path", "summarize that file")
     if cache:
-        if re.match(r"^(?:open|launch)\s+(?:it|that|this|that\s+(?:file|folder|pdf)|the\s+(?:first|second|third|fourth|fifth|last)(?:\s+(?:one|file|folder|pdf))?|(?:#|number\s+)\d+)\s*[.!?]*$", low):
+        if re.match(r"^(?:open|launch)\s+(?:it|that|this|that\s+(?:file|folder|directory|pdf)|the\s+(?:first|second|third|fourth|fifth|last)(?:\s+(?:one|file|folder|pdf))?|(?:#|number\s+)\d+)\s*[.!?]*$", low):
             picked = _pick_cached_file(low, cache)
             if picked:
                 return {"tool": "open_file", "query": picked["path"]}
-        if re.match(r"^(?:show|reveal|locate|find)\s+(?:it|that|this|that\s+(?:file|folder)|the\s+(?:first|second|third|last)(?:\s+one)?|(?:#|number\s+)\d+)\s+in\s+finder\s*[.!?]*$", low):
+        if re.match(r"^(?:show|reveal|locate|find)\s+(?:it|that|this|that\s+(?:file|folder|directory)|the\s+(?:first|second|third|last)(?:\s+one)?|(?:#|number\s+)\d+)\s+in\s+finder\s*[.!?]*$", low):
             picked = _pick_cached_file(low, cache)
             if picked:
                 return {"tool": "reveal_in_finder", "query": picked["path"]}
@@ -2717,12 +2798,16 @@ def detect_mac_files_and_lazy_intent(
             if picked:
                 return {"tool": "copy_to_clipboard", "text": picked["path"]}
         m_move_it = re.match(
-            r"^move\s+(?:it|that|this|that\s+(?:file|folder|pdf)|the\s+(?:first|second|third|last)(?:\s+one)?|(?:#|number\s+)\d+)\s+(?:to|into|inside)\s+(?:my\s+|the\s+)?(?P<dst>.+?)\s*[.!?]*$",
+            r"^(?:move|add|put|place|shift|store|drop)\s+"
+            r"(?P<ref>it|that|this|that\s+(?:file|folder|directory|pdf|document|item)|the\s+(?:file|folder)|"
+            r"the\s+(?:first|second|third|fourth|fifth|last)(?:\s+(?:one|file|folder|pdf|item))?|(?:#|number\s+)\d+)\s+"
+            r"(?:to|into|inside|in)\s+(?:my\s+|the\s+|this\s+)?"
+            r"(?!a\s+new\s+(?:folder|directory)\b)(?P<dst>.+?)\s*[.!?]*$",
             cleaned,
             re.IGNORECASE,
         )
         if m_move_it:
-            picked = _pick_cached_file(low, cache)
+            picked = _pick_cached_file(m_move_it.group("ref"), cache)
             if picked:
                 return {"tool": "move_file", "source": picked["path"], "destination": m_move_it.group("dst").strip()}
         m_ren_it = re.match(
@@ -2739,7 +2824,47 @@ def detect_mac_files_and_lazy_intent(
             if picked and not picked.get("is_dir"):
                 return {"tool": "summarize_file", "query": picked["path"], "question": raw}
 
-    # 2. Create Folder(s) ("create a folder called/named Hackathon on Desktop", "make a folder on Desktop named OS", "make a new folder for DSA")
+    # 2A. Compound Create Folder + Move/Add Item ("make a new folder called GOW and add that file in this", "put it in a new folder called GOW")
+    m_mk_and_mv = re.match(
+        r"^(?:(?:in|on|inside|under)\s+(?:my\s+|the\s+|this\s+)?(?P<loc_pre>desktop|downloads?|documents?|movies|pictures|music|same\s+(?:folder|directory|place)|[A-Za-z0-9_\- ]+?\s+folder)\s*,?\s*)?"
+        r"(?:create|make|add|new)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)\s+(?P<mk_rest>.+?)"
+        r"(?:\s*,?\s*(?:and|then)\s+|\s*,\s*)"
+        r"(?:add|put|move|place|shift|store|drop|keep)\s+(?P<mv_rest>.+?)\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_mk_and_mv:
+        def_loc = (m_mk_and_mv.group("loc_pre") or "Desktop").strip(" .!?\"'")
+        if re.match(r"^(?:the\s+)?same\s+(?:folder|directory|place)$", def_loc, re.IGNORECASE):
+            def_loc = "__same_parent__"
+        nm, loc = _parse_create_folder_clause(m_mk_and_mv.group("mk_rest"), default_location=def_loc or "Desktop")
+        src_ref = _strip_compound_move_tail(m_mk_and_mv.group("mv_rest"))
+        if nm and nm.lower() not in ("a", "the", "new", "called", "named") and src_ref:
+            return {
+                "tool": "create_folder_and_move",
+                "name": nm,
+                "location": loc,
+                "source": src_ref,
+            }
+
+    m_mv_to_new = re.match(
+        r"^(?:add|put|move|place|shift|store|drop)\s+(?P<src>.+?)\s+(?:to|into|inside|in)\s+"
+        r"(?:a\s+)?new\s+(?:folder|directory)\s+(?P<mk_rest>.+?)\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_mv_to_new and not re.search(r"\b(?:left\s+half|right\s+half|center|screen|window)\b", low):
+        src_ref = m_mv_to_new.group("src").strip(" .!?\"'")
+        nm, loc = _parse_create_folder_clause(m_mv_to_new.group("mk_rest"), default_location="Desktop")
+        if nm and nm.lower() not in ("a", "the", "new", "called", "named") and src_ref:
+            return {
+                "tool": "create_folder_and_move",
+                "name": nm,
+                "location": loc,
+                "source": src_ref,
+            }
+
+    # 2B. Create Folder(s) ("create a folder called/named Hackathon on Desktop", "make a folder on Desktop named OS", "make a new folder for DSA")
     m_mk_multi = re.match(
         r"^(?:create|make)\s+(?:new\s+)?folders\s+(?P<names>.+?)\s+(?:in|on|inside|under)\s+(?:my\s+|the\s+|this\s+)?(?P<loc>.+?)\s*[.!?]*$",
         cleaned,
@@ -2759,29 +2884,7 @@ def detect_mac_files_and_lazy_intent(
         re.IGNORECASE,
     )
     if m_mk_dir:
-        rest = m_mk_dir.group("rest").strip(" .!?\"'")
-        loc = "Desktop"
-        nm = rest
-        # Pattern A: "on Desktop called/named X" or "inside COLLEGE named X"
-        m_loc_first = re.match(
-            r"^(?:in|on|inside|under)\s+(?:my\s+|the\s+|this\s+)?(?P<loc2>.+?)\s+(?:called|named|with\s+(?:the\s+)?name|for)\s+(?P<name2>.+)$",
-            rest,
-            re.IGNORECASE,
-        )
-        # Pattern B: "(called/named/for) X in/on/inside <loc>"
-        m_loc_last = re.match(
-            r"^(?:(?:called|named|with\s+(?:the\s+)?name|for)\s+)?(?P<name1>.+?)\s+(?:in|on|inside|under)\s+(?:my\s+|the\s+|this\s+)?(?P<loc1>desktop|downloads?|documents?|movies|pictures|music|[A-Za-z0-9_\- /]+?(?:\s+folder)?)$",
-            rest,
-            re.IGNORECASE,
-        )
-        if m_loc_first:
-            loc = m_loc_first.group("loc2").strip(" .!?\"'")
-            nm = m_loc_first.group("name2").strip(" .!?\"'")
-        elif m_loc_last:
-            nm = m_loc_last.group("name1").strip(" .!?\"'")
-            loc = m_loc_last.group("loc1").strip(" .!?\"'")
-        else:
-            nm = re.sub(r"^(?:called|named|with\s+(?:the\s+)?name|for)\s+", "", rest, flags=re.IGNORECASE).strip(" .!?\"'")
+        nm, loc = _parse_create_folder_clause(m_mk_dir.group("rest"), default_location="Desktop")
         if nm and nm.lower() not in ("a", "the", "new", "called", "named"):
             return {
                 "tool": "create_folder",
@@ -2928,10 +3031,12 @@ def detect_mac_files_and_lazy_intent(
     )
     if not_other_domain:
         # 12A. Location-first: "search my computer for X", "search in Downloads for a pdf called Y", "check my Desktop for notes", "look inside COLLEGE for X"
+        # NOTE: Avoid treating "search for a folder named X" as location="for a"!
         m_loc_srch = re.match(
-            r"^(?:search|check|scan|browse|look)\s+(?:(?:on|in|inside|through|across)\s+)?(?:my\s+|the\s+|this\s+)?(?P<loc>"
-            + _LOCAL_DEVICE_LOC_PAT
-            + r")\s+(?:to\s+(?:see|find|check)\s+if\s+(?:i\s+have|there(?:'s|\s+is))\s+|for\s+|about\s+)?"
+            r"^(?:search|check|scan|browse|look)\s+(?P<loc>"
+            r"(?:(?:on|in|inside|through|across)\s+)?(?:my\s+|the\s+|this\s+)?(?:mac|macbook|computer|laptop|pc|system|machine|local\s+(?:files|storage|drive)|desktop|downloads?|documents?|movies|pictures|music)"
+            r"|(?:on|in|inside|through|across)\s+(?:my\s+|the\s+|this\s+)?[A-Za-z0-9_\- ]+?\s+(?:folder|directory)"
+            r")\s+(?:to\s+(?:see|find|check)\s+if\s+(?:i\s+have|there(?:'s|\s+is))\s+|for\s+|about\s+)?"
             r"(?:(?:a|an|the|my|all|any|this|that)\s+)?"
             r"(?:(?P<ftype>file|files|folder|folders|directory|pdf|pdfs|image|images|photo|photos|screenshot|screenshots|video|videos|document|documents|doc|docs|ppt|slides|excel|zip|python)\s+)?"
             r"(?:(?:called|named|titled|with\s+(?:the\s+)?name|matching)\s+)?(?P<q>.+?)\s*[.!?]*$",
@@ -3322,19 +3427,20 @@ Available safe tools (maximum 5 chained actions — NEVER delete any file or fol
 18. "open_file": {"query": "filename or folder name", "folder": "optional Desktop|Downloads|Documents"}
 19. "reveal_in_finder": {"query": "filename or folder name", "folder": "optional"}
 20. "create_folder": {"name": "folder name or nested/path", "location": "Desktop|Downloads|Documents|<existingFolder>", "subfolders": ["optional", "subfolders"], "open_in_finder": false}
-21. "create_file": {"filename": "ideas.txt", "location": "Desktop|Downloads|Documents|<existingFolder>", "content_prompt": "optional description of content to write", "open_after": false}
-22. "move_file": {"source": "filename", "destination": "Desktop|Downloads|Documents|<folderName>"}
-23. "rename_file": {"source": "old filename", "new_name": "new filename", "folder": "optional"}
-24. "organize_folder": {"folder": "Downloads|Desktop|Documents", "screenshots_only": false}
-25. "summarize_file": {"query": "filename", "folder": "optional", "question": "optional focus"}
-26. "create_apple_note": {"title": "Note Title", "body": "optional content or prompt"}
-27. "manage_window": {"action": "left|right|maximize|center|minimize|hide_others", "app": "optional app name"}
-28. "set_brightness": {"direction": "up|down", "steps": 3}
-29. "list_running_apps": {}
-30. "get_wifi_info": {}
-31. "sleep_display": {}
-32. "screen_vision": {"question": "what to inspect on screen"}
-33. "lock_screen": {}  (Tier 3 confirmation required)
+21. "create_folder_and_move": {"name": "new folder name", "location": "Desktop|Downloads|Documents|<existingFolder>", "source": "filename, path, or 'that file'/'it' from recent search", "open_in_finder": false}
+22. "create_file": {"filename": "ideas.txt", "location": "Desktop|Downloads|Documents|<existingFolder>", "content_prompt": "optional description of content to write", "open_after": false}
+23. "move_file": {"source": "filename", "destination": "Desktop|Downloads|Documents|<folderName>"}
+24. "rename_file": {"source": "old filename", "new_name": "new filename", "folder": "optional"}
+25. "organize_folder": {"folder": "Downloads|Desktop|Documents", "screenshots_only": false}
+26. "summarize_file": {"query": "filename", "folder": "optional", "question": "optional focus"}
+27. "create_apple_note": {"title": "Note Title", "body": "optional content or prompt"}
+28. "manage_window": {"action": "left|right|maximize|center|minimize|hide_others", "app": "optional app name"}
+29. "set_brightness": {"direction": "up|down", "steps": 3}
+30. "list_running_apps": {}
+31. "get_wifi_info": {}
+32. "sleep_display": {}
+33. "screen_vision": {"question": "what to inspect on screen"}
+34. "lock_screen": {}  (Tier 3 confirmation required)
 
 Rules:
 - If the user specifies a browser (e.g. "open brave and search GTA5 on it", "open github in Safari"), ALWAYS pass `"browser": "brave"` (or `"safari"`, `"chrome"`, etc.) into `browser_search` or `open_browser_tab` instead of splitting into separate `open_app` + Chrome calls.

@@ -9855,6 +9855,103 @@ def execute_desktop_tool_action(
                 STATE["last_found_files"] = list(res["files"])
         return {"ok": bool(res.get("ok")), "answer": str(res.get("answer") or ""), "files": res.get("files") or [], "mode": "desktop · files", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
 
+    if t == "create_folder_and_move":
+        with STATE.lock:
+            cached_files = list(STATE.get("last_found_files") or [])
+        raw_src = str(a.get("source") or a.get("source_ref") or "").strip()
+        src_target = ""
+        if desktop_mod.is_cached_item_reference(raw_src):
+            picked = desktop_mod._pick_cached_file(raw_src or "it", cached_files)
+            if picked and picked.get("path"):
+                src_target = str(picked["path"])
+        else:
+            src_target = raw_src
+
+        loc_raw = str(a.get("location") or "Desktop").strip()
+        if loc_raw.lower() in ("__same_parent__", "same folder", "same directory", "same place", "here", "there"):
+            if src_target:
+                resolved_src = desktop_mod._resolve_existing_safe_item(src_target)
+                loc_raw = str(resolved_src.parent) if resolved_src else "Desktop"
+            else:
+                loc_raw = "Desktop"
+
+        folder_name = str(a.get("name") or "").strip()
+        mk_res = desktop_mod.create_safe_folder(
+            folder_name,
+            location=loc_raw or "Desktop",
+            open_in_finder=bool(a.get("open_in_finder", False)),
+        )
+        if not mk_res.get("ok"):
+            return {
+                "ok": False,
+                "answer": str(mk_res.get("answer") or "Could not create that folder, sir."),
+                "mode": "desktop · files",
+                "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            }
+
+        new_folder_path = str(mk_res.get("path") or "")
+        created_name = str(mk_res.get("name") or folder_name)
+        created_parent = Path(new_folder_path).parent.name if new_folder_path else (loc_raw or "Desktop")
+        if not src_target:
+            if mk_res.get("files"):
+                with STATE.lock:
+                    STATE["last_found_files"] = list(mk_res["files"])
+            return {
+                "ok": False,
+                "answer": (
+                    f'Created folder "{created_name}" in {created_parent}, sir, '
+                    "but I couldn't tell which file or folder you meant to move into it — "
+                    "search for it first or tell me its name."
+                ),
+                "path": new_folder_path,
+                "files": mk_res.get("files") or [],
+                "mode": "desktop · files",
+                "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            }
+
+        mv_res = desktop_mod.move_safe_file(src_target, new_folder_path)
+        if not mv_res.get("ok"):
+            if mk_res.get("files"):
+                with STATE.lock:
+                    STATE["last_found_files"] = list(mk_res["files"])
+            return {
+                "ok": False,
+                "answer": (
+                    f'Created folder "{created_name}" in {created_parent}, sir, '
+                    f'though I could not move "{Path(src_target).name}" into it: '
+                    f'{mv_res.get("answer") or mv_res.get("error") or ""}'
+                ),
+                "path": new_folder_path,
+                "files": mk_res.get("files") or [],
+                "mode": "desktop · files",
+                "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            }
+
+        uid = None
+        if mv_res.get("from_path") and mv_res.get("to_path") and mv_res["from_path"] != mv_res["to_path"]:
+            uid = POLICY.log_undoable_action(
+                "file_move",
+                f'Move {Path(mv_res["to_path"]).name}',
+                {"from_path": mv_res["from_path"], "to_path": mv_res["to_path"]},
+            )
+        moved_files = list(mv_res.get("files") or []) or list(mk_res.get("files") or [])
+        if moved_files:
+            with STATE.lock:
+                STATE["last_found_files"] = moved_files
+        moved_name = Path(str(mv_res.get("to_path") or src_target)).name
+        return {
+            "ok": True,
+            "answer": (
+                f'Created folder "{created_name}" in {created_parent} and moved "{moved_name}" into it, sir. '
+                'Say "undo that" if you want it moved back.'
+            ),
+            "path": new_folder_path,
+            "undo_id": uid,
+            "files": moved_files,
+            "mode": "desktop · files",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+        }
+
     if t == "create_folder":
         loc = str(a.get("location") or "Desktop")
         subs = a.get("subfolders") if isinstance(a.get("subfolders"), list) else []
@@ -10093,7 +10190,11 @@ def execute_desktop_tool_action(
     return {"ok": False, "answer": f"Unknown desktop tool: {tool}", "mode": "desktop · system", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
 
 
-def plan_computer_actions_with_llm(question: str, brain_entry: dict[str, Any]) -> list[dict[str, Any]]:
+def plan_computer_actions_with_llm(
+    question: str,
+    brain_entry: dict[str, Any],
+    cached_files: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """
     Universal LLM tool-calling planner (works identically across Gemini, Claude, OpenAI, Groq,
     DeepSeek, OpenRouter, Colab GPU, and Local Ollama) so ANY brain can control the computer
@@ -10122,6 +10223,7 @@ def plan_computer_actions_with_llm(question: str, brain_entry: dict[str, Any]) -
         "open_file",
         "reveal_in_finder",
         "create_folder",
+        "create_folder_and_move",
         "create_file",
         "move_file",
         "rename_file",
@@ -10152,11 +10254,21 @@ def plan_computer_actions_with_llm(question: str, brain_entry: dict[str, Any]) -
                 return False, "'args' must be a JSON object."
         return True, obj
 
+    planner_input = question
+    if cached_files:
+        top_refs = ", ".join(
+            f'"{f.get("name")}" ({f.get("path")})'
+            for f in cached_files[:3]
+            if isinstance(f, dict) and f.get("path")
+        )
+        if top_refs:
+            planner_input = f"{question}\n\n[Most recent found/created Mac items: {top_refs}]"
+
     try:
         plan = call_brain_structured_json(
             brain_entry,
             desktop_mod.UNIVERSAL_TOOL_CATALOG_PROMPT,
-            question,
+            planner_input,
             _validate,
             max_retries=1,
         )
@@ -12863,6 +12975,25 @@ class JarvisHandler(BaseHTTPRequestHandler):
                         extra_d["files"] = dres["files"]
                     _record_and_reply(str(dres.get("answer") or ""), extra_d)
 
+                with STATE.lock:
+                    _cached_files_snap = list(STATE.get("last_found_files") or [])
+
+                # Compound Mac folder-create + move ("make a new folder called GOW and add that file in this")
+                _mac_lazy_pre = desktop_mod.detect_mac_files_and_lazy_intent(
+                    question,
+                    cached_files=_cached_files_snap,
+                )
+                if _mac_lazy_pre is not None and _mac_lazy_pre.get("tool") == "create_folder_and_move":
+                    _reply_from_desktop_result(
+                        execute_desktop_tool_action(
+                            "create_folder_and_move",
+                            {k: v for k, v in _mac_lazy_pre.items() if k != "tool"},
+                            brain_entry=brain_entry,
+                            question=question,
+                        )
+                    )
+                    return
+
                 # Count whether the user chained 2+ distinct desktop commands in one sentence
                 # (e.g. "open VS Code, play lo-fi on YouTube, set volume to 40%, and start a 25 minute timer")
                 _q_low_multi = question.lower()
@@ -12874,7 +13005,7 @@ class JarvisHandler(BaseHTTPRequestHandler):
                         r"\b(?:volume|mute|unmute|dark\s+mode|light\s+mode|screenshot|brightness)\b",
                         r"\b(?:timer|pomodoro)\b",
                         r"\b(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory|file)\b",
-                        r"\b(?:move|rename|organize)\s+(?:the\s+|my\s+)?(?:file|folder|downloads?|desktop)\b",
+                        r"\b(?:move|add|put|place|rename|organize)\s+(?:the\s+|my\s+|that\s+)?(?:file|folder|downloads?|desktop|it\b)\b",
                         r"\b(?:left\s+half|right\s+half|maximize|minimize)\b",
                     )
                     if re.search(pat, _q_low_multi)
@@ -12883,9 +13014,7 @@ class JarvisHandler(BaseHTTPRequestHandler):
 
                 # 1. Deterministic single-action Everyday Desktop Pilot (fast <10ms, zero hijacking of Mail/WhatsApp/Notes/Web)
                 if not _looks_multistep_desktop:
-                    with STATE.lock:
-                        _cached_files_snap = list(STATE.get("last_found_files") or [])
-                    mac_lazy = desktop_mod.detect_mac_files_and_lazy_intent(question, cached_files=_cached_files_snap)
+                    mac_lazy = _mac_lazy_pre
                     if mac_lazy is not None:
                         tool_nm = str(mac_lazy["tool"])
                         tool_args = {k: v for k, v in mac_lazy.items() if k != "tool"}
@@ -13133,7 +13262,9 @@ class JarvisHandler(BaseHTTPRequestHandler):
                         )
                     )
                     if _should_try_llm_tools:
-                        planned_actions = plan_computer_actions_with_llm(question, brain_entry)
+                        with STATE.lock:
+                            _llm_cached_files = list(STATE.get("last_found_files") or [])
+                        planned_actions = plan_computer_actions_with_llm(question, brain_entry, cached_files=_llm_cached_files)
                         if planned_actions:
                             step_answers: list[str] = []
                             combined_sources: list[dict[str, str]] = []

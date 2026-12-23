@@ -7267,6 +7267,90 @@ class TestDesktopPilotAndUniversalTools(unittest.TestCase):
         self.assertIsNone(desktop_mod.detect_browser_action_intent("open google for Python docs"))
         self.assertIsNone(desktop_mod.detect_browser_action_intent("search Google for Python decorators"))
 
+    def test_search_folder_create_and_move_cached_item_and_undo(self) -> None:
+        import desktop_actions as desktop_mod
+        import policy as policy_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+            desktop = fake_home / "Desktop"
+            downloads = fake_home / "Downloads"
+            documents = fake_home / "Documents"
+            for d in (desktop, downloads, documents):
+                d.mkdir(parents=True, exist_ok=True)
+
+            gow_src = downloads / "God of war"
+            gow_src.mkdir()
+            (gow_src / "readme.txt").write_text("Kratos", encoding="utf-8")
+            extra_file = desktop / "savegame.txt"
+            extra_file.write_text("slot1", encoding="utf-8")
+
+            pol = policy_mod.PolicyEngine(Path(td) / "pol_compound.db")
+
+            def fake_subproc(cmd, *args, **kwargs):
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch.object(Path, "home", return_value=fake_home), \
+                 mock.patch.object(server, "POLICY", pol), \
+                 mock.patch.object(desktop_mod.subprocess, "run", side_effect=fake_subproc):
+                # 1. Exact user scenario: Search folder "God of war", then "make a new folder called GOW and add that file in this"
+                st1, r1 = self._req("POST", "/chat", {"question": "search for a folder named God of war"})
+                self.assertEqual(st1, 200)
+                self.assertEqual(r1["mode"], "desktop · files")
+                self.assertIn("God of war", r1["answer"])
+
+                st2, r2 = self._req("POST", "/chat", {"question": "make a new folder called GOW and add that file in this"})
+                self.assertEqual(st2, 200)
+                self.assertEqual(r2["mode"], "desktop · files")
+                self.assertTrue((desktop / "GOW").is_dir())
+                self.assertFalse((desktop / "GOW and add that file in this").exists())
+                self.assertTrue((desktop / "GOW" / "God of war" / "readme.txt").is_file())
+                self.assertFalse(gow_src.exists())
+                self.assertTrue(r2.get("undo_id"))
+
+                # Undo puts God of war back in Downloads without deleting GOW
+                st_u, _ = self._req("POST", "/chat", {"question": "undo that"})
+                self.assertEqual(st_u, 200)
+                self.assertTrue((downloads / "God of war" / "readme.txt").is_file())
+                self.assertTrue((desktop / "GOW").is_dir())
+
+                # 2. Same-parent folder creation + move ("in the same folder ... and put that folder in it")
+                st3, _ = self._req("POST", "/chat", {"question": "search for a folder named God of war"})
+                self.assertEqual(st3, 200)
+                st4, _ = self._req("POST", "/chat", {"question": "make a new folder called SonyGames in the same folder and put that folder in it"})
+                self.assertEqual(st4, 200)
+                self.assertTrue((downloads / "SonyGames" / "God of war").is_dir())
+                self.assertFalse((desktop / "SonyGames").exists())
+
+                # 3. Reverse phrasing ("put that file in a new folder called MySaves") + standalone "add that file in ..."
+                st5, _ = self._req("POST", "/chat", {"question": "search for a file named savegame.txt"})
+                self.assertEqual(st5, 200)
+                st6, _ = self._req("POST", "/chat", {"question": "put that file in a new folder called MySaves"})
+                self.assertEqual(st6, 200)
+                self.assertTrue((desktop / "MySaves" / "savegame.txt").is_file())
+                self.assertFalse(extra_file.exists())
+
+                # Standalone cached "add/put that file in <folder>" follow-up
+                st7, _ = self._req("POST", "/chat", {"question": "add that file in GOW"})
+                self.assertEqual(st7, 200)
+                self.assertTrue((desktop / "GOW" / "savegame.txt").is_file())
+
+                # 4. Self-containment guard (moving SonyGames inside SonyGames/God of war or itself fails cleanly)
+                self_mv = desktop_mod.move_safe_file(str(downloads / "SonyGames"), str(downloads / "SonyGames" / "God of war"))
+                self.assertFalse(self_mv["ok"])
+                self.assertIn("inside itself", self_mv["answer"].lower())
+
+        # 5. Parser check: legitimate folder names containing 'and' stay intact
+        parsed_tj = desktop_mod.detect_mac_files_and_lazy_intent("make a folder called Tom and Jerry")
+        self.assertEqual(parsed_tj, {"tool": "create_folder", "name": "Tom and Jerry", "location": "Desktop", "open_in_finder": False})
+
+        # 6. Non-hijacking: Reminders 'add a reminder' must NEVER trigger cached move
+        rem_parsed = desktop_mod.detect_mac_files_and_lazy_intent(
+            "add it as a reminder at 5pm",
+            cached_files=[{"name": "notes.txt", "path": "/tmp/notes.txt", "is_dir": False}],
+        )
+        self.assertIsNone(rem_parsed)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
