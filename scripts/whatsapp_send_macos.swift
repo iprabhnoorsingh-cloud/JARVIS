@@ -155,7 +155,14 @@ func pressReturnKey() {
     }
 }
 
-guard AXIsProcessTrusted() else {
+let checkOnly = CommandLine.arguments.contains("--check")
+let trusted = AXIsProcessTrusted()
+if checkOnly {
+    print("TRUSTED:\(trusted ? "true" : "false")")
+    exit(trusted ? 0 : 2)
+}
+
+guard trusted else {
     print("NOT_TRUSTED")
     exit(2)
 }

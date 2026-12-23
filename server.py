@@ -7370,25 +7370,53 @@ def run_permission_doctor() -> dict[str, Any]:
         }
     )
 
-    # 7. macOS Accessibility status
+    # 7. macOS Accessibility status (check real native AXIsProcessTrusted + helper trust, not deprecated UI elements enabled)
+    py_ax_trusted = False
+    try:
+        import ctypes
+        _app_svc = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        _app_svc.AXIsProcessTrusted.restype = ctypes.c_bool
+        py_ax_trusted = bool(_app_svc.AXIsProcessTrusted())
+    except Exception:
+        py_ax_trusted = False
+
+    helper_ax_trusted = False
+    helper_check_detail = ""
+    try:
+        h_bin = ensure_macos_whatsapp_send_helper()
+        if h_bin and h_bin.is_file():
+            h_proc = subprocess.run([str(h_bin), "--check"], capture_output=True, text=True, timeout=5, check=False)
+            helper_check_detail = (h_proc.stdout or h_proc.stderr or "").strip()
+            helper_ax_trusted = (h_proc.returncode == 0 and "TRUSTED:true" in helper_check_detail)
+    except Exception as exc:
+        helper_check_detail = str(exc)
+
     acc_ok, acc_msg = _probe_osascript_access('tell application "System Events" to get UI elements enabled', timeout=5.0)
-    if acc_ok and acc_msg.strip().lower() == "true":
+    if py_ax_trusted or helper_ax_trusted or (acc_ok and acc_msg.strip().lower() == "true"):
         acc_status = "pass"
-        acc_detail = "Accessibility UI scripting is enabled (WhatsApp auto-send & sidebar briefing ready)."
+        acc_detail = (
+            f"Accessibility enabled (AXIsProcessTrusted={py_ax_trusted}, helper={helper_ax_trusted}; "
+            "WhatsApp auto-send & sidebar briefing ready)."
+        )
         acc_fix = ""
     else:
         acc_status = "warn"
         acc_detail = (
-            "Accessibility UI scripting is disabled (WhatsApp auto-send & sidebar briefing require it)."
-            if acc_ok
-            else f"Accessibility check reported: {acc_msg}"
+            f"Accessibility NOT trusted for this running process (AXIsProcessTrusted={py_ax_trusted}, "
+            f"helper={helper_check_detail or 'false'}). On macOS, toggling OFF/ON does not refresh an ad-hoc "
+            "app signature — select JARVIS, click '-' to remove it, then '+' to re-add /Applications/JARVIS.app and relaunch."
         )
-        acc_fix = "Enable Terminal/Python in System Settings > Privacy & Security > Accessibility."
+        acc_fix = (
+            "In System Settings > Privacy & Security > Accessibility (Device Control and Data Access): "
+            "select JARVIS, click '-' to remove, click '+' to re-add /Applications/JARVIS.app, then Quit & reopen JARVIS."
+        )
     checks.append(
         {
             "id": "accessibility",
             "name": "macOS Accessibility",
             "status": acc_status,
+            "python_ax_trusted": py_ax_trusted,
+            "helper_ax_trusted": helper_ax_trusted,
             "detail": acc_detail,
             "fix": acc_fix,
         }
@@ -7528,6 +7556,7 @@ def execute_pending_action() -> tuple[int, dict[str, Any]]:
             )
         except subprocess.CalledProcessError as exc:
             stderr_msg = (exc.stderr or exc.stdout or str(exc)).strip()
+            print(f"[jarvis] WhatsApp auto-send osascript failed (rc={exc.returncode}): {stderr_msg}", flush=True)
             with STATE.lock:
                 PENDING_ACTION = None
                 PENDING_ACTION_META = None
