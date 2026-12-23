@@ -7097,6 +7097,42 @@ class TestDesktopPilotAndUniversalTools(unittest.TestCase):
             self.assertEqual(st8, 200)
             self.assertIn("sleep", r8["answer"].lower())
 
+        # 3. Natural conversational grammar variations for Mac file/folder search, create, & open (never hijacking web/mail)
+        grammar_cases = [
+            ("search for a file named Term 2 Math", "search_files", "Term 2 Math", ""),
+            ("can you search for Term 2 Math in my computer?", "search_files", "Term 2 Math", ""),
+            ("search my computer for Term 2 Math", "search_files", "Term 2 Math", ""),
+            ("search for a file with the name Term 2 Math in my mac", "search_files", "Term 2 Math", ""),
+            ("search in my Downloads for resume", "search_files", "resume", "Downloads"),
+            ("find all pdfs in my downloads", "search_files", "", "downloads"),
+            ("look for C_Programming on my desktop", "search_files", "C_Programming", "desktop"),
+            ("do I have a file named Term 2 Math on my laptop?", "search_files", "Term 2 Math", ""),
+            ("where did I save Term 2 Math?", "search_files", "Term 2 Math", ""),
+            ("where is report.pdf?", "search_files", "report.pdf", ""),
+            ("check my Desktop for notes", "search_files", "notes", "Desktop"),
+            ("can you help me create a folder named Practice on Desktop", "create_folder", "Practice", "Desktop"),
+            ("make a folder inside COLLEGE named OS Notes", "create_folder", "OS Notes", "COLLEGE"),
+            ("open the file named Term 2 Math", "open_file", "Term 2 Math", ""),
+            ("open the folder COLLEGE", "open_file", "COLLEGE", ""),
+        ]
+        for phrase, exp_tool, exp_q_or_name, exp_loc in grammar_cases:
+            parsed = desktop_mod.detect_mac_files_and_lazy_intent(phrase)
+            self.assertIsNotNone(parsed, f"Failed to detect Mac file intent: {phrase!r}")
+            self.assertEqual(parsed["tool"], exp_tool, phrase)
+            val = parsed.get("name") or parsed.get("query") or ""
+            self.assertEqual(val, exp_q_or_name, phrase)
+            loc_actual = parsed.get("location") or parsed.get("folder") or ""
+            self.assertEqual(loc_actual, exp_loc, phrase)
+
+        for non_mac in (
+            "search Google for Python decorators",
+            "search the web for latest AI news",
+            "where is Bangalore",
+            "find my emails from CodeAstra",
+            "look up who won the match",
+        ):
+            self.assertIsNone(desktop_mod.detect_mac_files_and_lazy_intent(non_mac), f"Falsely hijacked: {non_mac!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

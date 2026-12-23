@@ -1443,12 +1443,14 @@ def _sanitize_single_name(name: str) -> str:
 
 def _resolve_safe_directory(location: str = "", *, create_if_subpath: bool = False) -> Path | None:
     """
-    Resolve a spoken/typed folder reference ('Desktop', 'Downloads', 'COLLEGE', 'Desktop/COLLEGE/OS')
+    Resolve a spoken/typed folder reference ('Desktop', 'the Downloads folder', 'COLLEGE', 'Desktop/COLLEGE/OS')
     strictly inside allowed macOS user directories (Desktop, Downloads, Documents, Movies, Pictures, Music).
     """
     raw = str(location or "").strip(" \t\r\n.,!?\"'")
-    raw = re.sub(r"^(?:in|on|inside|into|to|under|from)\s+(?:my\s+|the\s+)?", "", raw, flags=re.IGNORECASE).strip()
-    raw = re.sub(r"\s+folder$", "", raw, flags=re.IGNORECASE).strip()
+    raw = re.sub(r"^(?:in|on|inside|into|to|under|from)\s+", "", raw, flags=re.IGNORECASE).strip()
+    raw = re.sub(r"^(?:my|the|this)\s+", "", raw, flags=re.IGNORECASE).strip()
+    raw = re.sub(r"\s+(?:folder|directory)$", "", raw, flags=re.IGNORECASE).strip()
+    raw = re.sub(r"^(?:my|the|this)\s+", "", raw, flags=re.IGNORECASE).strip()
     if not raw:
         return (Path.home() / "Desktop").resolve()
 
@@ -2286,25 +2288,94 @@ def _pick_cached_file(text: str, cached_files: list[dict[str, Any]]) -> dict[str
     return cached_files[0]
 
 
+def _strip_lazy_prefixes(text: str) -> str:
+    """Repeatedly strip conversational lead-ins ('can you please help me ...') without touching the payload."""
+    cleaned = str(text or "").strip()
+    pat = re.compile(
+        r"^(?:hey\s+jarvis|jarvis|ok\s+jarvis|okay\s+jarvis|please|kindly|just|"
+        r"can\s+you|could\s+you|would\s+you|will\s+you|"
+        r"i\s+want\s+(?:you\s+)?to|i\s+need\s+(?:you\s+)?to|"
+        r"help\s+me(?:\s+to)?|go\s+ahead\s+and)\b[\s,:]*",
+        re.IGNORECASE,
+    )
+    for _ in range(5):
+        nxt = pat.sub("", cleaned).strip()
+        if nxt == cleaned:
+            break
+        cleaned = nxt
+    return cleaned
+
+
+_LOCAL_DEVICE_LOC_PAT = (
+    r"(?:mac|macbook|computer|laptop|pc|system|machine|local\s+(?:files|storage|drive)|"
+    r"desktop|downloads?|documents?|movies|pictures|music|[A-Za-z0-9_\- ]+?\s+(?:folder|directory))"
+)
+_KNOWN_EXT_RE = re.compile(
+    r"\b[A-Za-z0-9_\-\.]+\.(?:pdf|png|jpg|jpeg|webp|heic|txt|md|py|js|ts|tsx|jsx|docx?|pptx?|xlsx?|csv|zip|rar|dmg|json|html|swift|c|cpp|java)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_search_loc_and_type(loc_raw: str, ftype_raw: str, query_raw: str) -> tuple[str, str, str]:
+    loc = re.sub(r"^(?:my|the|this)\s+", "", str(loc_raw or "").strip(" .!?\"'"), flags=re.IGNORECASE).strip()
+    if loc.lower() in ("mac", "macbook", "computer", "laptop", "pc", "system", "machine", "local files", "local storage", "local drive"):
+        loc = ""
+    else:
+        loc = re.sub(r"\s+(?:folder|directory)$", "", loc, flags=re.IGNORECASE).strip()
+        loc = re.sub(r"^(?:my|the|this)\s+", "", loc, flags=re.IGNORECASE).strip()
+
+    ft = str(ftype_raw or "").strip().lower()
+    if ft in ("file", "files", "item", "items", "something", "anything"):
+        ft = ""
+
+    q = str(query_raw or "").strip(" \t\r\n.,!?\"':-")
+    # Strip spoken mid-sentence fillers like "this in my computer: <actual query>" or "on my mac: <actual>"
+    q = re.sub(
+        r"^(?:this\s+|that\s+)?(?:(?:on|in|inside)\s+(?:my\s+|this\s+|the\s+)?"
+        r"(?:mac|macbook|computer|laptop|pc|system|machine))[\s,:\-]+",
+        "",
+        q,
+        flags=re.IGNORECASE,
+    ).strip(" \t\r\n.,!?\"':-")
+    q = re.sub(
+        r"^(?:a|an|the|my|this|that|some|any)\s+(?:(?:file|folder|directory|document|pdf|item|thing)\s+)?",
+        "",
+        q,
+        flags=re.IGNORECASE,
+    ).strip(" .!?\"'")
+    q = re.sub(
+        r"^(?:called|named|titled|matching|about|for|with\s+(?:the\s+)?name)\s+",
+        "",
+        q,
+        flags=re.IGNORECASE,
+    ).strip(" .!?\"'")
+    q = re.sub(
+        r"\s+(?:file|folder|directory|document|on\s+(?:my\s+|this\s+|the\s+)?(?:mac|macbook|computer|laptop|system)|in\s+(?:my\s+|this\s+|the\s+)?(?:mac|macbook|computer|laptop|system))$",
+        "",
+        q,
+        flags=re.IGNORECASE,
+    ).strip(" .!?\"'")
+    # If the user only asked for a type ("find all pdfs on Desktop"), query string should be ""
+    if ft and q.lower() in (ft, ft.rstrip("s"), "files", "file", "all"):
+        q = ""
+    return q, loc, ft
+
+
 def detect_mac_files_and_lazy_intent(
     text: str,
     cached_files: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """
-    Deterministic fast-path detector for local Mac file/folder search, creation, move, rename,
-    organize, Finder reveal, file summary, clipboard copy, Apple Notes, window tiling, brightness,
-    Wi-Fi, running apps, display sleep, and strict NO-DELETE policy guard.
+    Deterministic fast-path detector for natural conversational Mac file/folder search, creation,
+    move, rename, organize, Finder reveal, file summary, clipboard copy, Apple Notes, window tiling,
+    brightness, Wi-Fi, running apps, display sleep, and strict NO-DELETE policy guard.
     """
     raw = str(text or "").strip()
     if not raw:
         return None
-    cleaned = re.sub(
-        r"^\s*(?:hey\s+jarvis|jarvis|ok\s+jarvis|please|can\s+you|could\s+you|would\s+you|i\s+want\s+(?:you\s+)?to)\b[\s,:]*",
-        "",
-        raw,
-        flags=re.IGNORECASE,
-    ).strip()
-    cleaned = re.sub(r"^(?:please|can\s+you|could\s+you)\b[\s,:]*", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = _strip_lazy_prefixes(raw)
+    if not cleaned:
+        return None
     low = cleaned.lower()
     cache = list(cached_files or [])
 
@@ -2349,9 +2420,9 @@ def detect_mac_files_and_lazy_intent(
             if picked and not picked.get("is_dir"):
                 return {"tool": "summarize_file", "query": picked["path"], "question": raw}
 
-    # 2. Create Folder(s) ("create a folder called Hackathon on Desktop", "make a new folder named OS inside COLLEGE")
+    # 2. Create Folder(s) ("create a folder called/named Hackathon on Desktop", "make a folder on Desktop named OS", "make a new folder for DSA")
     m_mk_multi = re.match(
-        r"^(?:create|make)\s+(?:new\s+)?folders\s+(?P<names>.+?)\s+(?:in|on|inside|under)\s+(?:my\s+|the\s+)?(?P<loc>.+?)\s*[.!?]*$",
+        r"^(?:create|make)\s+(?:new\s+)?folders\s+(?P<names>.+?)\s+(?:in|on|inside|under)\s+(?:my\s+|the\s+|this\s+)?(?P<loc>.+?)\s*[.!?]*$",
         cleaned,
         re.IGNORECASE,
     )
@@ -2363,25 +2434,35 @@ def detect_mac_files_and_lazy_intent(
             return {"tool": "create_folder", "name": names[0], "siblings": names[1:], "location": m_mk_multi.group("loc").strip()}
 
     m_mk_dir = re.match(
-        r"^(?:create|make|add|new)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)\s*"
-        r"(?:(?:called|named)\s+)?(?P<name>[^/]+?(?:/[^/]+?)?)"
-        r"(?:\s+(?:in|on|inside|under)\s+(?:my\s+|the\s+)?(?P<loc>.+?))?"
-        r"(?:\s+and\s+(?P<and_open>open\s+it))?\s*[.!?]*$",
+        r"^(?:create|make|add|new)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)\s+"
+        r"(?P<rest>.+?)(?:\s+and\s+(?P<and_open>open\s+it))?\s*[.!?]*$",
         cleaned,
         re.IGNORECASE,
     )
-    if m_mk_dir and re.search(r"\b(?:folder|directory)\b", low):
-        nm = m_mk_dir.group("name").strip(" .!?\"'")
-        loc = (m_mk_dir.group("loc") or "").strip(" .!?\"'")
-        # Handle "create a folder on Desktop called Hackathon" (location before called/named!)
+    if m_mk_dir:
+        rest = m_mk_dir.group("rest").strip(" .!?\"'")
+        loc = "Desktop"
+        nm = rest
+        # Pattern A: "on Desktop called/named X" or "inside COLLEGE named X"
         m_loc_first = re.match(
-            r"^(?:in|on|inside|under)\s+(?:my\s+|the\s+)?(?P<loc2>.+?)\s+(?:called|named)\s+(?P<name2>.+)$",
-            nm,
+            r"^(?:in|on|inside|under)\s+(?:my\s+|the\s+|this\s+)?(?P<loc2>.+?)\s+(?:called|named|with\s+(?:the\s+)?name|for)\s+(?P<name2>.+)$",
+            rest,
+            re.IGNORECASE,
+        )
+        # Pattern B: "(called/named/for) X in/on/inside <loc>"
+        m_loc_last = re.match(
+            r"^(?:(?:called|named|with\s+(?:the\s+)?name|for)\s+)?(?P<name1>.+?)\s+(?:in|on|inside|under)\s+(?:my\s+|the\s+|this\s+)?(?P<loc1>desktop|downloads?|documents?|movies|pictures|music|[A-Za-z0-9_\- /]+?(?:\s+folder)?)$",
+            rest,
             re.IGNORECASE,
         )
         if m_loc_first:
             loc = m_loc_first.group("loc2").strip(" .!?\"'")
             nm = m_loc_first.group("name2").strip(" .!?\"'")
+        elif m_loc_last:
+            nm = m_loc_last.group("name1").strip(" .!?\"'")
+            loc = m_loc_last.group("loc1").strip(" .!?\"'")
+        else:
+            nm = re.sub(r"^(?:called|named|with\s+(?:the\s+)?name|for)\s+", "", rest, flags=re.IGNORECASE).strip(" .!?\"'")
         if nm and nm.lower() not in ("a", "the", "new", "called", "named"):
             return {
                 "tool": "create_folder",
@@ -2390,12 +2471,12 @@ def detect_mac_files_and_lazy_intent(
                 "open_in_finder": bool(m_mk_dir.group("and_open")),
             }
 
-    # 3. Create File ("create a text/markdown/python file called X on Desktop [with ...]")
+    # 3. Create File ("create a text/markdown/python file called/named X on Desktop [with/saying ...]")
     m_mk_file = re.match(
         r"^(?:create|make|write)\s+(?:a\s+)?(?:new\s+)?(?:(?P<ftype>text|markdown|md|python|py|json|html|csv|note)\s+)?file\s+"
-        r"(?:(?:called|named)\s+)?(?P<name>.+?)"
-        r"(?:\s+(?:in|on|inside|under)\s+(?:my\s+|the\s+)?(?P<loc>desktop|downloads|documents|[A-Za-z0-9_\- ]+?(?:\s+folder)?))?"
-        r"(?:\s+(?:with|containing|about)\s+(?P<body>.+))?\s*[.!?]*$",
+        r"(?:(?:called|named|with\s+(?:the\s+)?name)\s+)?(?P<name>.+?)"
+        r"(?:\s+(?:in|on|inside|under)\s+(?:my\s+|the\s+|this\s+)?(?P<loc>desktop|downloads?|documents?|[A-Za-z0-9_\- ]+?(?:\s+folder)?))?"
+        r"(?:\s+(?:with|containing|about|saying)\s+(?P<body>.+))?\s*[.!?]*$",
         cleaned,
         re.IGNORECASE,
     )
@@ -2410,7 +2491,7 @@ def detect_mac_files_and_lazy_intent(
         return {"tool": "create_file", "filename": fname, "location": loc, "content_prompt": body}
 
     # 4. Organize folder by file type ("organize my Downloads folder", "clean up my Desktop screenshots")
-    if re.search(r"\b(?:organize|sort|tidy(?:\s+up)?|clean\s+up)\s+(?:my\s+|the\s+)?(?:downloads?|desktop|documents?)(?:\s+(?:folder|files|screenshots?))?\b", low):
+    if re.search(r"\b(?:organize|sort|tidy(?:\s+up)?|clean\s+up)\s+(?:my\s+|the\s+|all\s+(?:files\s+)?(?:in|on)\s+(?:my\s+|the\s+)?)?(?:downloads?|desktop|documents?)(?:\s+(?:folder|files|screenshots?))?\b", low):
         fld = "Downloads"
         if "desktop" in low:
             fld = "Desktop"
@@ -2420,16 +2501,42 @@ def detect_mac_files_and_lazy_intent(
 
     # 5. Reveal in Finder ("show X in Finder", "reveal X in Finder")
     m_rev = re.match(
-        r"^(?:show|reveal|locate)\s+(?:the\s+|my\s+)?(?:file\s+|folder\s+)?(?P<q>.+?)\s+in\s+finder\s*[.!?]*$",
+        r"^(?:show|reveal|locate)\s+(?:the\s+|my\s+)?(?:(?:file|folder|pdf)\s+(?:called\s+|named\s+)?)?(?P<q>.+?)\s+in\s+finder\s*[.!?]*$",
         cleaned,
         re.IGNORECASE,
     )
     if m_rev:
         return {"tool": "reveal_in_finder", "query": m_rev.group("q").strip(" .!?\"'")}
 
-    # 6. Move file/folder ("move Term 2 Math to COLLEGE folder", "move my latest download to Desktop")
+    # 6. Direct Open File / Folder ("open the file named Term 2 Math", "open folder COLLEGE", "open Term 2 Math.pdf", "open my Downloads folder")
+    m_open_explicit = re.match(
+        r"^(?:open|launch)\s+(?:the\s+|my\s+)?(?P<kind>file|folder|directory|pdf|document)\s+"
+        r"(?:(?:called|named)\s+)?(?P<q>.+?)(?:\s+(?:on|in|from)\s+(?:my\s+|the\s+)?(?P<loc>desktop|downloads?|documents?|[A-Za-z0-9_\- ]+?\s+folder))?\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_open_explicit and not re.search(r"\bstudy\s+docs?\b", low):
+        return {
+            "tool": "open_file",
+            "query": m_open_explicit.group("q").strip(" .!?\"'"),
+            "folder": (m_open_explicit.group("loc") or "").strip(),
+        }
+
+    m_open_folder_tail = re.match(
+        r"^(?:open|launch)\s+(?:the\s+|my\s+)?(?P<q>desktop|downloads?|documents?|movies|pictures|music|[A-Za-z0-9_\- ]+?\s+folder)\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_open_folder_tail and not re.search(r"\bstudy\s+docs?\b", low):
+        return {"tool": "open_file", "query": re.sub(r"\s+folder$", "", m_open_folder_tail.group("q"), flags=re.IGNORECASE).strip()}
+
+    m_open_ext = re.match(r"^(?:open|launch)\s+(?:the\s+|my\s+)?(?P<q>.+\.[a-z0-9]{2,5})\s*[.!?]*$", cleaned, re.IGNORECASE)
+    if m_open_ext and not re.match(r"^(?:https?://|\S+\.(?:com|org|net|io|ai|dev|edu|gov|in|co))\b", m_open_ext.group("q"), re.IGNORECASE):
+        return {"tool": "open_file", "query": m_open_ext.group("q").strip(" .!?\"'")}
+
+    # 7. Move file/folder ("move Term 2 Math to COLLEGE folder", "move my latest download to Desktop")
     m_mv = re.match(
-        r"^move\s+(?:the\s+|my\s+)?(?:file\s+|folder\s+|pdf\s+)?(?P<src>.+?)\s+(?:to|into|inside)\s+(?:my\s+|the\s+)?(?P<dst>.+?)\s*[.!?]*$",
+        r"^move\s+(?:the\s+|my\s+)?(?:(?:file|folder|pdf)\s+(?:called\s+|named\s+)?)?(?P<src>.+?)\s+(?:to|into|inside)\s+(?:my\s+|the\s+)?(?P<dst>.+?)\s*[.!?]*$",
         cleaned,
         re.IGNORECASE,
     )
@@ -2440,9 +2547,9 @@ def detect_mac_files_and_lazy_intent(
             return {"tool": "move_latest_download", "destination": dst_q}
         return {"tool": "move_file", "source": src_q, "destination": dst_q}
 
-    # 7. Rename file/folder ("rename X [on Desktop] to Y")
+    # 8. Rename file/folder ("rename X [on Desktop] to Y")
     m_rn = re.match(
-        r"^rename\s+(?:the\s+|my\s+)?(?:file\s+|folder\s+)?(?P<src>.+?)(?:\s+(?:in|on)\s+(?:my\s+|the\s+)?(?P<loc>desktop|downloads|documents))?\s+to\s+(?P<new>.+?)\s*[.!?]*$",
+        r"^rename\s+(?:the\s+|my\s+)?(?:(?:file|folder)\s+(?:called\s+|named\s+)?)?(?P<src>.+?)(?:\s+(?:in|on)\s+(?:my\s+|the\s+)?(?P<loc>desktop|downloads?|documents?))?\s+to\s+(?P<new>.+?)\s*[.!?]*$",
         cleaned,
         re.IGNORECASE,
     )
@@ -2454,9 +2561,9 @@ def detect_mac_files_and_lazy_intent(
             "new_name": m_rn.group("new").strip(" .!?\"'"),
         }
 
-    # 8. Summarize / read a local file ("summarize the file X", "read the pdf X on Desktop")
+    # 9. Summarize / read a local file ("summarize the file X", "read the pdf X on Desktop")
     m_sum_f = re.match(
-        r"^(?:summarize|read|explain|what(?:'s|\s+is)\s+in(?:side)?)\s+(?:the\s+|my\s+)?(?P<kind>file|pdf|text\s+file|markdown\s+file|document)\s+(?:called\s+|named\s+)?(?P<q>.+?)(?:\s+(?:on|in|from)\s+(?:my\s+|the\s+)?(?P<loc>desktop|downloads|documents))?\s*[.!?]*$",
+        r"^(?:summarize|read|explain|what(?:'s|\s+is)\s+in(?:side)?)\s+(?:the\s+|my\s+)?(?P<kind>file|pdf|text\s+file|markdown\s+file|document)\s+(?:(?:called|named)\s+)?(?P<q>.+?)(?:\s+(?:on|in|from)\s+(?:my\s+|the\s+)?(?P<loc>desktop|downloads?|documents?))?\s*[.!?]*$",
         cleaned,
         re.IGNORECASE,
     )
@@ -2468,7 +2575,7 @@ def detect_mac_files_and_lazy_intent(
             "question": raw,
         }
 
-    # 9. Latest / recent downloads or Desktop files
+    # 10. Latest / recent downloads or Desktop files
     if re.search(
         r"\b(?:latest|last|newest|most\s+recent)\s+(?:files?\s+)?(?:i\s+)?(?:downloaded|downloads?|on\s+(?:my\s+)?desktop|in\s+(?:my\s+)?(?:downloads?|documents?))\b"
         r"|\bwhat(?:'s|\s+is|\s+are)\s+(?:the\s+)?(?:latest|recent|newest)\s+(?:files?|pdfs?|downloads?)\b",
@@ -2478,7 +2585,7 @@ def detect_mac_files_and_lazy_intent(
         ft = "pdf" if "pdf" in low else ("image" if re.search(r"\b(?:images?|photos?|screenshots?)\b", low) else "")
         return {"tool": "search_files", "query": "", "folder": fld, "file_type": ft, "recent_only": True}
 
-    # 10. List contents of a folder ("what's in my Desktop/Downloads/COLLEGE folder", "list files in Downloads")
+    # 11. List contents of a folder ("what's in my Desktop/Downloads/COLLEGE folder", "list files in Downloads")
     m_list_f = re.match(
         r"^(?:what(?:'s|\s+is|\s+are)\s+(?:in|inside|on)|list\s+(?:all\s+)?(?:the\s+)?(?:files|folders|pdfs|items)\s+(?:in|inside|on)|show\s+(?:me\s+)?(?:the\s+)?(?:files|folders|pdfs)\s+(?:in|inside|on))\s+(?:my\s+|the\s+)?(?P<loc>.+?)\s*[.!?]*$",
         cleaned,
@@ -2490,34 +2597,88 @@ def detect_mac_files_and_lazy_intent(
             ft = "pdf" if "pdf" in low else ("folder" if "folders" in low else "")
             return {"tool": "search_files", "query": "", "folder": loc_raw, "file_type": ft, "recent_only": True}
 
-    # 11. Spotlight Search for local files or folders ("search for a file called X", "find my math pdf", "where is X file on my Mac")
-    m_srch = re.match(
-        r"^(?:search(?:\s+(?:my\s+)?(?:mac|computer|laptop|files?|desktop|downloads?|documents?))?\s+(?:for\s+)?|"
-        r"find(?:\s+(?:me|my|the|a|all))?\s+|locate(?:\s+(?:my|the|a))?\s+|where\s+is(?:\s+(?:my|the))?\s+)"
-        r"(?:(?:a|the|my|all)\s+)?(?:(?P<ftype>file|files|folder|folders|pdf|pdfs|image|images|photo|photos|screenshot|screenshots|video|videos|document|documents|doc|docs|ppt|slides|excel|zip|python)\s+)?"
-        r"(?:(?:called|named|about|for|matching)\s+)?"
-        r"(?P<q>.+?)"
-        r"(?:\s+(?:on|in|inside|from)\s+(?:my\s+)?(?P<loc>mac|computer|laptop|desktop|downloads?|documents?|movies|pictures|music|[A-Za-z0-9_\-]+\s+folder))?\s*[.!?]*$",
-        cleaned,
-        re.IGNORECASE,
+    # 12. Spotlight / Mac File Search (handles ALL natural conversational grammar!)
+    not_other_domain = not re.search(
+        r"\b(?:google|youtube|web|online|internet|github|wikipedia|reddit|amazon|email|e-mail|mail|inbox|whatsapp|spotify|apple\s+music|weather|news|study\s+docs?)\b",
+        low,
     )
-    if m_srch:
-        has_file_signal = bool(
-            m_srch.group("ftype")
-            or m_srch.group("loc")
-            or re.search(r"\b(?:file|files|folder|folders|pdf|pdfs|docx|pptx|xlsx|desktop|downloads?|documents?|on\s+my\s+mac)\b", low)
+    if not_other_domain:
+        # 12A. Location-first: "search my computer for X", "search in Downloads for a pdf called Y", "check my Desktop for notes", "look inside COLLEGE for X"
+        m_loc_srch = re.match(
+            r"^(?:search|check|scan|browse|look)\s+(?:(?:on|in|inside|through|across)\s+)?(?:my\s+|the\s+|this\s+)?(?P<loc>"
+            + _LOCAL_DEVICE_LOC_PAT
+            + r")\s+(?:to\s+(?:see|find|check)\s+if\s+(?:i\s+have|there(?:'s|\s+is))\s+|for\s+|about\s+)?"
+            r"(?:(?:a|an|the|my|all|any|this|that)\s+)?"
+            r"(?:(?P<ftype>file|files|folder|folders|directory|pdf|pdfs|image|images|photo|photos|screenshot|screenshots|video|videos|document|documents|doc|docs|ppt|slides|excel|zip|python)\s+)?"
+            r"(?:(?:called|named|titled|with\s+(?:the\s+)?name|matching)\s+)?(?P<q>.+?)\s*[.!?]*$",
+            cleaned,
+            re.IGNORECASE,
         )
-        not_other_domain = not re.search(r"\b(?:google|youtube|web|online|email|mail|inbox|whatsapp|spotify|apple\s+music|weather|news|study\s+docs?)\b", low)
-        if has_file_signal and not_other_domain:
-            q_val = m_srch.group("q").strip(" .!?\"'")
-            q_val = re.sub(r"\s+(?:file|folder|pdf|on\s+my\s+mac|on\s+mac)$", "", q_val, flags=re.IGNORECASE).strip(" .!?\"'")
-            loc_val = (m_srch.group("loc") or "").strip()
-            if loc_val.lower() in ("mac", "computer", "laptop"):
-                loc_val = ""
-            ft_val = (m_srch.group("ftype") or "").lower()
-            if ft_val in ("file", "files"):
-                ft_val = ""
-            return {"tool": "search_files", "query": q_val, "folder": loc_val, "file_type": ft_val}
+        if m_loc_srch:
+            q_val, loc_val, ft_val = _normalize_search_loc_and_type(
+                m_loc_srch.group("loc"),
+                m_loc_srch.group("ftype") or "",
+                m_loc_srch.group("q"),
+            )
+            if q_val or ft_val:
+                return {"tool": "search_files", "query": q_val, "folder": loc_val, "file_type": ft_val}
+
+        # 12B. "do I have / is there / where did I save / see if I have a file called X [on my mac]"
+        m_exist = re.match(
+            r"^(?:(?:do\s+i\s+have|is\s+there|are\s+there|check\s+(?:if|whether)\s+(?:i\s+have|there(?:'s|\s+is))|"
+            r"see\s+if\s+(?:i\s+have|there(?:'s|\s+is))|where\s+(?:did\s+i\s+(?:save|put|store|download)|is))\s+)"
+            r"(?:(?:a|an|the|my|any)\s+)?(?:(?P<ftype>file|files|folder|folders|directory|pdf|pdfs|image|images|photo|photos|document|documents|doc|docs)\s+)?"
+            r"(?:(?:called|named|titled|with\s+(?:the\s+)?name)\s+)?(?P<q>.+?)"
+            r"(?:\s+(?:on|in|inside|from|saved\s+in)\s+(?:my\s+|the\s+|this\s+)?(?P<loc>" + _LOCAL_DEVICE_LOC_PAT + r"))?\s*[.!?]*$",
+            cleaned,
+            re.IGNORECASE,
+        )
+        if m_exist and (
+            m_exist.group("ftype")
+            or m_exist.group("loc")
+            or _KNOWN_EXT_RE.search(cleaned)
+            or re.search(r"\b(?:did\s+i\s+(?:save|put|store|download)|called|named|file|folder)\b", low)
+        ):
+            q_val, loc_val, ft_val = _normalize_search_loc_and_type(
+                m_exist.group("loc") or "",
+                m_exist.group("ftype") or "",
+                m_exist.group("q"),
+            )
+            if q_val or ft_val:
+                return {"tool": "search_files", "query": q_val, "folder": loc_val, "file_type": ft_val}
+
+        # 12C. Subject-first: "search for a file named X", "search for X in my computer", "look for X on my Mac", "find all pdfs in Downloads"
+        m_srch = re.match(
+            r"^(?:search(?:\s+for)?|look\s+(?:for|up)|find(?:\s+(?:me|all|out\s+where))?|locate)\s+"
+            r"(?:(?:a|an|the|my|all|any|this|that)\s+)?"
+            r"(?:(?P<ftype>file|files|folder|folders|directory|pdf|pdfs|image|images|photo|photos|screenshot|screenshots|video|videos|document|documents|doc|docs|ppt|slides|excel|zip|python)\b\s*)?"
+            r"(?:(?:on|in|inside)\s+(?:my\s+|the\s+|this\s+)?(?P<loc_mid>desktop|downloads?|documents?|mac|computer|laptop)\b\s*)?"
+            r"(?:(?:called|named|titled|with\s+(?:the\s+)?name|about|for|matching)\b\s*)?"
+            r"(?P<q>.*?)"
+            r"(?:\s+(?:on|in|inside|from|across)\s+(?:my\s+|the\s+|this\s+)?(?P<loc>" + _LOCAL_DEVICE_LOC_PAT + r"))?\s*[.!?]*$",
+            cleaned,
+            re.IGNORECASE,
+        )
+        if m_srch:
+            loc_raw = m_srch.group("loc") or m_srch.group("loc_mid") or ""
+            has_file_signal = bool(
+                m_srch.group("ftype")
+                or loc_raw
+                or _KNOWN_EXT_RE.search(cleaned)
+                or re.search(
+                    r"\b(?:file|files|folder|folders|directory|pdf|pdfs|docx?|pptx?|xlsx?|desktop|downloads?|documents?|"
+                    r"on\s+(?:my\s+|this\s+)?(?:mac|macbook|computer|laptop)|in\s+(?:my\s+|this\s+)?(?:mac|macbook|computer|laptop))\b",
+                    low,
+                )
+            )
+            if has_file_signal:
+                q_val, loc_val, ft_val = _normalize_search_loc_and_type(
+                    loc_raw,
+                    m_srch.group("ftype") or "",
+                    m_srch.group("q"),
+                )
+                if q_val or ft_val:
+                    return {"tool": "search_files", "query": q_val, "folder": loc_val, "file_type": ft_val}
 
     # 12. Copy to clipboard ("copy <text> to my clipboard")
     m_cp = re.match(
