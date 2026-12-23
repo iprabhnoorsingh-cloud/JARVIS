@@ -298,13 +298,134 @@ def _resolve_spotify_track_uri(query: str, timeout: float = 4.5) -> str | None:
     return None
 
 
-def open_url_in_chrome_or_default(url: str, *, prefer_chrome: bool = True) -> tuple[bool, str]:
-    """Open a URL in a new tab in Google Chrome (when installed & preferred) or default browser."""
+MACOS_BROWSER_APPS: dict[str, str] = {
+    "brave": "Brave Browser",
+    "chrome": "Google Chrome",
+    "safari": "Safari",
+    "arc": "Arc",
+    "firefox": "Firefox",
+    "edge": "Microsoft Edge",
+    "opera": "Opera",
+}
+
+_BROWSER_ALIASES: dict[str, str] = {
+    "brave": "brave",
+    "brave browser": "brave",
+    "chrome": "chrome",
+    "google chrome": "chrome",
+    "safari": "safari",
+    "apple safari": "safari",
+    "arc": "arc",
+    "arc browser": "arc",
+    "firefox": "firefox",
+    "mozilla firefox": "firefox",
+    "edge": "edge",
+    "microsoft edge": "edge",
+    "msedge": "edge",
+    "opera": "opera",
+    "opera browser": "opera",
+}
+
+_NAMED_BROWSER_PAT = (
+    r"(?:brave(?:\s+browser)?|(?:google\s+)?chrome|(?:apple\s+)?safari|"
+    r"arc(?:\s+browser)?|(?:mozilla\s+)?firefox|(?:microsoft\s+)?edge|opera(?:\s+browser)?)"
+)
+
+
+def normalize_browser_name(raw: str | None) -> str | None:
+    """Normalize spoken/typed browser names into canonical IDs ('brave', 'chrome', 'safari', 'arc', 'firefox', 'edge', 'opera')."""
+    s = re.sub(r"\s+", " ", str(raw or "").strip().lower()).strip(" .!?\"'")
+    if not s or s in ("default", "browser", "web browser", "none", "auto"):
+        return None
+    if s in _BROWSER_ALIASES:
+        return _BROWSER_ALIASES[s]
+    for alias, bid in _BROWSER_ALIASES.items():
+        if re.search(rf"\b{re.escape(alias)}\b", s):
+            return bid
+    return None
+
+
+def browser_app_label(browser_id: str | None) -> str:
+    """Return human-friendly macOS app display name for a browser ID."""
+    bid = normalize_browser_name(browser_id)
+    if bid and bid in MACOS_BROWSER_APPS:
+        return MACOS_BROWSER_APPS[bid]
+    return "your browser"
+
+
+def detect_change_browser_intent(text: str) -> str | None:
+    """
+    Detect natural voice commands to change the saved default browser:
+      - "use Brave as my default browser"
+      - "change my default browser to Safari"
+      - "change default browser from Chrome to Brave"
+      - "make Brave my default browser"
+      - "switch my browser to Arc"
+    Returns canonical browser ID or None.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    low = _strip_lazy_prefixes(raw).lower()
+    if not re.search(r"\bbrowser\b", low):
+        return None
+    if not re.search(
+        r"\b(?:change|switch|set|make|use|update|prefer|default|from\s+now\s+on|always)\b",
+        low,
+    ):
+        return None
+    m_to = re.search(rf"\b(?:to|into)\s+(?P<b1>{_NAMED_BROWSER_PAT})\b", low)
+    if m_to:
+        return normalize_browser_name(m_to.group("b1"))
+    m_as = re.search(
+        rf"\b(?:set|make|use|prefer|switch\s+to)\s+(?P<b2>{_NAMED_BROWSER_PAT})\s+(?:as\s+)?(?:my\s+)?(?:new\s+)?(?:default\s+)?(?:web\s+)?browser\b",
+        low,
+    )
+    if m_as:
+        return normalize_browser_name(m_as.group("b2"))
+    m_is = re.search(
+        rf"\bdefault\s+(?:web\s+)?browser\s+(?:to\s+|should\s+be\s+|is\s+|be\s+)?(?P<b3>{_NAMED_BROWSER_PAT})\b",
+        low,
+    )
+    if m_is:
+        return normalize_browser_name(m_is.group("b3"))
+    return None
+
+
+def open_url_in_chrome_or_default(
+    url: str,
+    *,
+    prefer_chrome: bool = True,
+    browser: str = "",
+) -> tuple[bool, str]:
+    """
+    Open a URL in a requested macOS browser (Brave Browser, Google Chrome, Safari, Arc, Firefox, Edge, Opera),
+    or fall back to Google Chrome (when installed & preferred) / system default browser.
+    """
     target = str(url or "").strip()
     if not target:
         return False, "Empty URL."
 
+    bid = normalize_browser_name(browser)
+
     if platform_bridge.is_macos():
+        if bid and bid in MACOS_BROWSER_APPS:
+            app_name = MACOS_BROWSER_APPS[bid]
+            try:
+                proc = subprocess.run(
+                    ["open", "-a", app_name, target],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    return True, ""
+                err = (proc.stderr or proc.stdout or f"Could not open {app_name}.").strip()
+                return False, err
+            except Exception as exc:
+                return False, str(exc)
+
         chrome_app = Path("/Applications/Google Chrome.app")
         if prefer_chrome and chrome_app.is_dir():
             try:
@@ -650,10 +771,18 @@ KNOWN_WEBSITES: dict[str, str] = {
 }
 
 
-def browser_search(query: str, *, engine: str = "google", prefer_chrome: bool = True) -> dict[str, Any]:
-    """Open a new browser tab searching Google, YouTube, GitHub, Wikipedia, Reddit, or Amazon."""
+def browser_search(
+    query: str,
+    *,
+    engine: str = "google",
+    prefer_chrome: bool = True,
+    browser: str = "",
+) -> dict[str, Any]:
+    """Open a new browser tab (in a specific browser if requested) searching Google, YouTube, GitHub, Wikipedia, Reddit, or Amazon."""
     clean_q = re.sub(r"\s+", " ", str(query or "")).strip()
     eng = str(engine or "google").strip().lower()
+    bid = normalize_browser_name(browser)
+    app_label = MACOS_BROWSER_APPS.get(bid, "") if bid else ""
     enc = urllib.parse.quote_plus(clean_q)
     url_map = {
         "google": f"https://www.google.com/search?q={enc}",
@@ -665,121 +794,302 @@ def browser_search(query: str, *, engine: str = "google", prefer_chrome: bool = 
         "maps": f"https://www.google.com/maps/search/{urllib.parse.quote(clean_q)}",
     }
     url = url_map.get(eng, url_map["google"])
-    ok, err = open_url_in_chrome_or_default(url, prefer_chrome=prefer_chrome)
+    ok, err = open_url_in_chrome_or_default(url, prefer_chrome=prefer_chrome, browser=bid or "")
     eng_label = eng.capitalize() if eng != "github" else "GitHub"
     if eng == "youtube":
         eng_label = "YouTube"
+    if ok:
+        if app_label:
+            ans = f'Opened {app_label} searching {eng_label} for "{clean_q}", sir.'
+        else:
+            ans = f'Opened a new tab searching {eng_label} for "{clean_q}", sir.'
+    else:
+        ans = f"Could not open {app_label or 'browser tab'}: {err}"
     return {
         "ok": ok,
         "engine": eng,
         "query": clean_q,
         "url": url,
-        "answer": (
-            f'Opened a new tab searching {eng_label} for "{clean_q}", sir.'
-            if ok
-            else f"Could not open browser tab: {err}"
-        ),
+        "browser": bid or "",
+        "browser_label": app_label or eng_label,
+        "answer": ans,
         "error": err,
     }
 
 
-def open_new_chrome_tab(url: str = "") -> dict[str, Any]:
-    """Open a fresh Chrome tab (blank new tab or specified URL)."""
+def open_new_chrome_tab(url: str = "", *, browser: str = "") -> dict[str, Any]:
+    """Open a fresh tab (blank new tab or specified URL) in the requested macOS browser or Chrome/default."""
     target = str(url or "").strip()
+    bid = normalize_browser_name(browser)
+    app_label = MACOS_BROWSER_APPS.get(bid, "") if bid else ""
+
     if target:
         if not re.match(r"^https?://", target, re.IGNORECASE):
             target = f"https://{target}"
-        ok, err = open_url_in_chrome_or_default(target, prefer_chrome=True)
+        ok, err = open_url_in_chrome_or_default(target, prefer_chrome=True, browser=bid or "")
+        if ok:
+            ans = (
+                f"Opened {target} in {app_label}, sir."
+                if app_label
+                else f"Opened {target} in a new browser tab, sir."
+            )
+        else:
+            ans = f"Could not open {target} in {app_label or 'your browser'}: {err}"
         return {
             "ok": ok,
             "url": target,
-            "answer": f"Opened {target} in a new browser tab, sir." if ok else f"Could not open {target}: {err}",
+            "browser": bid or "",
+            "browser_label": app_label or "Browser",
+            "answer": ans,
             "error": err,
         }
 
-    # Blank new Chrome tab
-    if platform_bridge.is_macos() and Path("/Applications/Google Chrome.app").is_dir():
-        osa = (
-            'tell application "Google Chrome"\n'
-            "  activate\n"
-            "  if (count of windows) = 0 then\n"
-            "    make new window\n"
-            "  else\n"
-            "    make new tab at end of tabs of front window\n"
-            "  end if\n"
-            "end tell"
-        )
-        proc = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True, timeout=8, check=False)
-        if proc.returncode == 0:
-            return {"ok": True, "url": "chrome://newtab", "answer": "Opened a new Chrome tab, sir.", "error": ""}
+    # Blank new tab in the requested browser (or Google Chrome if installed)
+    if platform_bridge.is_macos():
+        target_app = app_label or ("Google Chrome" if Path("/Applications/Google Chrome.app").is_dir() else "")
+        if target_app == "Safari":
+            osa = (
+                'tell application "Safari"\n'
+                "  activate\n"
+                "  if (count of windows) = 0 then\n"
+                "    make new document\n"
+                "  else\n"
+                "    tell front window to set current tab to (make new tab at end of tabs)\n"
+                "  end if\n"
+                "end tell"
+            )
+            proc = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True, timeout=8, check=False)
+            if proc.returncode == 0:
+                return {
+                    "ok": True,
+                    "url": "about:newtab",
+                    "browser": "safari",
+                    "browser_label": "Safari",
+                    "answer": "Opened a new Safari tab, sir.",
+                    "error": "",
+                }
+        elif target_app in ("Google Chrome", "Brave Browser", "Microsoft Edge", "Arc", "Opera"):
+            osa = (
+                f'tell application "{target_app}"\n'
+                "  activate\n"
+                "  if (count of windows) = 0 then\n"
+                "    make new window\n"
+                "  else\n"
+                "    make new tab at end of tabs of front window\n"
+                "  end if\n"
+                "end tell"
+            )
+            proc = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True, timeout=8, check=False)
+            if proc.returncode == 0:
+                ans = f"Opened a new {target_app} tab, sir." if bid else "Opened a new Chrome tab, sir."
+                return {
+                    "ok": True,
+                    "url": "chrome://newtab" if not bid else "about:newtab",
+                    "browser": bid or "chrome",
+                    "browser_label": target_app,
+                    "answer": ans,
+                    "error": "",
+                }
+        if bid:
+            ok, err = open_url_in_chrome_or_default("https://www.google.com", prefer_chrome=False, browser=bid)
+            return {
+                "ok": ok,
+                "url": "https://www.google.com",
+                "browser": bid,
+                "browser_label": app_label,
+                "answer": f"Opened a new {app_label} tab, sir." if ok else f"Could not open {app_label}: {err}",
+                "error": err,
+            }
+
     ok, err = open_url_in_chrome_or_default("https://www.google.com", prefer_chrome=True)
     return {
         "ok": ok,
         "url": "https://www.google.com",
+        "browser": "",
+        "browser_label": "Browser",
         "answer": "Opened a new browser tab, sir." if ok else f"Could not open a new browser tab: {err}",
         "error": err,
     }
 
 
+def _clean_browser_search_query(raw_q: str) -> tuple[str, str, str]:
+    """
+    Strip trailing fillers ('on it', 'in it', 'there', 'please') and extract any trailing
+    search engine ('on youtube', 'on github') or browser ('on brave', 'in safari').
+    Returns (clean_query, trailing_engine, trailing_browser).
+    """
+    q = str(raw_q or "").strip(" .!?\"'")
+    trailing_browser = ""
+    trailing_engine = ""
+    for _ in range(3):
+        prev = q
+        q = re.sub(
+            r"\s+(?:on\s+it|in\s+it|on\s+there|in\s+there|there|for\s+me|please|right\s+now)\s*$",
+            "",
+            q,
+            flags=re.IGNORECASE,
+        ).strip(" .!?\"'")
+        m_tb = re.search(rf"\s+(?:in|on|using|via|with)\s+(?P<b>{_NAMED_BROWSER_PAT})\s*$", q, re.IGNORECASE)
+        if m_tb:
+            bid = normalize_browser_name(m_tb.group("b"))
+            if bid:
+                trailing_browser = trailing_browser or bid
+                q = q[: m_tb.start()].strip(" .!?\"'")
+        m_te = re.search(
+            r"\s+(?:on|in)\s+(?P<e>google|youtube|github|wikipedia|reddit|amazon)\s*$",
+            q,
+            re.IGNORECASE,
+        )
+        if m_te:
+            trailing_engine = trailing_engine or m_te.group("e").lower()
+            q = q[: m_te.start()].strip(" .!?\"'")
+        if q == prev:
+            break
+    return q, trailing_engine, trailing_browser
+
+
 def detect_browser_action_intent(text: str) -> dict[str, Any] | None:
     """
-    Detect natural browser/tab/website commands:
-      - "open a new chrome tab and search for <query>"
-      - "open a new tab in chrome"
-      - "search youtube for <query>" / "open youtube and search <query>"
-      - "open github / gmail / chatgpt / https://..."
+    Detect natural multi-browser tab, website, and search commands (Brave, Chrome, Safari, Arc, Firefox, Edge, Opera):
+      - "open brave and search GTA5 on it"
+      - "open brave and search youtube for GTA5"
+      - "search for GTA5 on Brave" / "search YouTube for GTA5 in Safari"
+      - "open a new chrome/brave/safari tab [and search for <query>]"
+      - "open github in Brave" / "open Safari and go to leetcode.com"
+      - "search youtube for <query>" / "open github / gmail / chatgpt / https://..."
     """
     raw = str(text or "").strip()
     if not raw:
         return None
-    cleaned = re.sub(
-        r"^\s*(?:hey\s+jarvis|jarvis|please|can\s+you|could\s+you|would\s+you)\b[\s,:]*",
-        "",
-        raw,
-        flags=re.IGNORECASE,
-    ).strip()
-    cleaned = re.sub(r"^(?:please|can\s+you|could\s+you)\b[\s,:]*", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = _strip_lazy_prefixes(raw)
+    if not cleaned:
+        return None
 
-    # 1. "open a new [chrome/browser/edge] tab and search [for] <query>"
+    # 0. Browser-first phrasing: "in Brave search for GTA5", "on Safari open github"
+    m_br_first = re.match(
+        rf"^(?:in|on|using|via)\s+(?P<br>{_NAMED_BROWSER_PAT})[\s,]+(?P<rest>.+)$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_br_first:
+        br_id = normalize_browser_name(m_br_first.group("br")) or ""
+        rest = m_br_first.group("rest").strip()
+        m_bf_search = re.match(
+            r"^(?:search(?:\s+(?:on\s+)?(?P<eng>google|youtube|github|wikipedia|reddit|amazon))?(?:\s+(?:for|about))?|google|look\s+up)\s+(?P<q>.+)$",
+            rest,
+            re.IGNORECASE,
+        )
+        if m_bf_search:
+            q_clean, t_eng, t_br = _clean_browser_search_query(m_bf_search.group("q"))
+            if q_clean:
+                eng = (m_bf_search.group("eng") or t_eng or "google").lower()
+                return {
+                    "kind": "browser_search",
+                    "engine": eng,
+                    "query": q_clean,
+                    "browser": br_id or t_br,
+                    "prefer_chrome": True,
+                }
+        m_bf_open = re.match(r"^(?:open|go\s+to|visit|load)\s+(?:the\s+)?(?P<dest>.+?)\s*[.!?]*$", rest, re.IGNORECASE)
+        if m_bf_open:
+            dest = m_bf_open.group("dest").strip(" .!?\"'")
+            d_low = dest.lower()
+            if d_low in KNOWN_WEBSITES:
+                return {"kind": "new_tab", "url": KNOWN_WEBSITES[d_low], "browser": br_id}
+            if re.match(r"^(?:https?://\S+|[a-z0-9-]+\.(?:com|org|net|io|ai|dev|edu|gov|in|co)(?:/\S*)?)$", dest, re.IGNORECASE):
+                return {"kind": "new_tab", "url": dest, "browser": br_id}
+
+    # 1. "open a new [brave/chrome/safari/...] tab [in <browser>] and search [for] <query>"
     m_tab_search = re.match(
-        r"^(?:open|start)\s+(?:a\s+)?new\s+(?:(?:google\s+)?chrome|edge|browser)?\s*tab\s+"
-        r"(?:in\s+(?:google\s+)?chrome\s+)?(?:and|to)\s+"
-        r"(?:search(?:\s+(?:on\s+)?(?P<eng>google|youtube|github|wikipedia|reddit|amazon))?(?:\s+for)?|google|look\s+up)\s+(?P<q>.+)$",
+        rf"^(?:open|start|create)\s+(?:a\s+)?new\s+(?:(?P<br1>{_NAMED_BROWSER_PAT}|browser)\s+)?tab"
+        rf"(?:\s+(?:in|on)\s+(?P<br2>{_NAMED_BROWSER_PAT}|browser))?"
+        r"(?:\s+(?:and|then|to)\s+|\s*,\s*(?:and\s+|then\s+)?)"
+        r"(?:search(?:\s+(?:on\s+)?(?P<eng>google|youtube|github|wikipedia|reddit|amazon))?(?:\s+(?:for|about))?|google|look\s+up)\s+(?P<q>.+)$",
         cleaned,
         re.IGNORECASE,
     )
     if m_tab_search:
-        q = m_tab_search.group("q").strip(" .!?")
-        eng = (m_tab_search.group("eng") or "google").lower()
-        return {"kind": "browser_search", "engine": eng, "query": q, "prefer_chrome": True}
+        q_clean, t_eng, t_br = _clean_browser_search_query(m_tab_search.group("q"))
+        if q_clean:
+            br_id = normalize_browser_name(m_tab_search.group("br1") or m_tab_search.group("br2")) or t_br or ""
+            eng = (m_tab_search.group("eng") or t_eng or "google").lower()
+            return {"kind": "browser_search", "engine": eng, "query": q_clean, "browser": br_id, "prefer_chrome": True}
 
-    # 2. "open [google] chrome and search [for] <query>"
-    m_chrome_search = re.match(
-        r"^(?:open|launch)\s+(?:google\s+)?(?:chrome|edge|browser)\s+(?:and|to)\s+"
-        r"(?:search(?:\s+(?:on\s+)?(?P<eng>google|youtube|github|wikipedia|reddit|amazon))?(?:\s+for)?|google|look\s+up)\s+(?P<q>.+)$",
+    # 2A. "open <browser> and/then/to search [for] <query> [on it]"
+    m_br_search = re.match(
+        rf"^(?:open|launch|start)\s+(?P<br>{_NAMED_BROWSER_PAT}|browser)"
+        r"(?:\s+(?:and|then|to)\s+|\s*,\s*(?:and\s+|then\s+)?)"
+        r"(?:search(?:\s+(?:on\s+)?(?P<eng>google|youtube|github|wikipedia|reddit|amazon))?(?:\s+(?:for|about))?|google|look\s+up)\s+(?P<q>.+)$",
         cleaned,
         re.IGNORECASE,
     )
-    if m_chrome_search:
-        q = m_chrome_search.group("q").strip(" .!?")
-        eng = (m_chrome_search.group("eng") or "google").lower()
-        return {"kind": "browser_search", "engine": eng, "query": q, "prefer_chrome": True}
+    if m_br_search:
+        q_clean, t_eng, t_br = _clean_browser_search_query(m_br_search.group("q"))
+        if q_clean:
+            br_id = normalize_browser_name(m_br_search.group("br")) or t_br or ""
+            eng = (m_br_search.group("eng") or t_eng or "google").lower()
+            return {"kind": "browser_search", "engine": eng, "query": q_clean, "browser": br_id, "prefer_chrome": True}
 
-    # 3. "open a new [chrome/browser] tab [to/for <site/url>]"
+    # 2B. "open <browser> and go to / open / visit <site or url>"
+    m_br_goto = re.match(
+        rf"^(?:open|launch|start)\s+(?P<br>{_NAMED_BROWSER_PAT})"
+        r"(?:\s+(?:and|then|to)\s+|\s*,\s*(?:and\s+|then\s+)?)"
+        r"(?:open|go\s+to|visit|load|navigate\s+to)\s+(?:the\s+)?(?P<dest>.+?)\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_br_goto:
+        br_id = normalize_browser_name(m_br_goto.group("br")) or ""
+        dest = re.sub(
+            r"\s+(?:on\s+it|in\s+it|there|website|site)\s*$",
+            "",
+            m_br_goto.group("dest").strip(" .!?\"'"),
+            flags=re.IGNORECASE,
+        ).strip(" .!?\"'")
+        if dest:
+            d_low = dest.lower()
+            if d_low in KNOWN_WEBSITES:
+                return {"kind": "new_tab", "url": KNOWN_WEBSITES[d_low], "browser": br_id}
+            if re.match(r"^(?:https?://\S+|[a-z0-9-]+\.[a-z]{2,}(?:/\S*)?)$", dest, re.IGNORECASE):
+                return {"kind": "new_tab", "url": dest, "browser": br_id}
+
+    # 2C. "search [youtube/github/...] [for] <query> in/on/using <named browser>"
+    m_search_in_br = re.match(
+        r"^(?:search(?:\s+(?:on\s+)?(?P<eng>google|youtube|github|wikipedia|reddit|amazon))?(?:\s+(?:for|about))?|google|look\s+up)\s+"
+        rf"(?P<q>.+?)\s+(?:in|on|using|via)\s+(?P<br>{_NAMED_BROWSER_PAT})\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m_search_in_br:
+        q_clean, t_eng, _ = _clean_browser_search_query(m_search_in_br.group("q"))
+        br_id = normalize_browser_name(m_search_in_br.group("br")) or ""
+        if q_clean and br_id:
+            eng = (m_search_in_br.group("eng") or t_eng or "google").lower()
+            return {"kind": "browser_search", "engine": eng, "query": q_clean, "browser": br_id, "prefer_chrome": True}
+
+    # 3. "open a new [brave/chrome/safari/browser] tab [in <browser>] [to/for <site/url>]"
     m_new_tab = re.match(
-        r"^(?:open|create|start)\s+(?:a\s+)?new\s+(?:(?:google\s+)?chrome|edge|browser)?\s*tab(?:\s+in\s+(?:google\s+)?chrome)?(?:\s+(?:for|to|with|at)\s+(?P<dest>.+))?\s*[.!?]*$",
+        rf"^(?:open|create|start)\s+(?:a\s+)?new\s+(?:(?P<br1>{_NAMED_BROWSER_PAT}|browser)\s+)?tab"
+        rf"(?:\s+(?:in|on)\s+(?P<br2>{_NAMED_BROWSER_PAT}|browser))?"
+        r"(?:\s+(?:for|to|with|at)\s+(?P<dest>.+))?\s*[.!?]*$",
         cleaned,
         re.IGNORECASE,
     )
     if m_new_tab:
+        br_id = normalize_browser_name(m_new_tab.group("br1") or m_new_tab.group("br2")) or ""
         dest = (m_new_tab.group("dest") or "").strip(" .!?")
+        if dest:
+            m_tail_br = re.search(rf"\s+(?:in|on|using|via)\s+(?P<b3>{_NAMED_BROWSER_PAT})\s*$", dest, re.IGNORECASE)
+            if m_tail_br:
+                br_id = br_id or (normalize_browser_name(m_tail_br.group("b3")) or "")
+                dest = dest[: m_tail_br.start()].strip(" .!?")
         if not dest:
-            return {"kind": "new_tab", "url": ""}
+            return {"kind": "new_tab", "url": "", "browser": br_id}
         if dest.lower() in KNOWN_WEBSITES:
-            return {"kind": "new_tab", "url": KNOWN_WEBSITES[dest.lower()]}
+            return {"kind": "new_tab", "url": KNOWN_WEBSITES[dest.lower()], "browser": br_id}
         if re.match(r"^(?:https?://|[a-z0-9-]+\.[a-z]{2,})", dest, re.IGNORECASE):
-            return {"kind": "new_tab", "url": dest}
-        return {"kind": "browser_search", "engine": "google", "query": dest, "prefer_chrome": True}
+            return {"kind": "new_tab", "url": dest, "browser": br_id}
+        return {"kind": "browser_search", "engine": "google", "query": dest, "browser": br_id, "prefer_chrome": True}
 
     # 4. "open youtube/github/reddit/wikipedia/amazon and search [for] <query>" or "search youtube for <query>"
     m_site_search = re.match(
@@ -790,21 +1100,26 @@ def detect_browser_action_intent(text: str) -> dict[str, Any] | None:
     if m_site_search:
         eng = (m_site_search.group("eng1") or m_site_search.group("eng2") or "").lower()
         if eng:
-            return {"kind": "browser_search", "engine": eng, "query": m_site_search.group("q").strip(" .!?"), "prefer_chrome": True}
+            q_clean, _, t_br = _clean_browser_search_query(m_site_search.group("q"))
+            if q_clean:
+                return {"kind": "browser_search", "engine": eng, "query": q_clean, "browser": t_br, "prefer_chrome": True}
 
-    # 5. "open <known website or explicit domain/URL>"
+    # 5. "open <known website or explicit domain/URL> [in <browser>]"
     m_open_site = re.match(
-        r"^(?:open|go\s+to|visit|launch)\s+(?:the\s+)?(?P<target>.+?)(?:\s+(?:website|site|in\s+(?:google\s+)?chrome|in\s+browser))?\s*[.!?]*$",
+        r"^(?:open|go\s+to|visit|launch)\s+(?:the\s+)?(?P<target>.+?)"
+        r"(?:\s+(?:website|site))?"
+        rf"(?:\s+(?:in|on|using|via)\s+(?P<br>{_NAMED_BROWSER_PAT}|browser))?\s*[.!?]*$",
         cleaned,
         re.IGNORECASE,
     )
     if m_open_site:
         target = m_open_site.group("target").strip(" .!?")
+        br_id = normalize_browser_name(m_open_site.group("br")) or ""
         t_low = target.lower()
         if t_low in KNOWN_WEBSITES:
-            return {"kind": "new_tab", "url": KNOWN_WEBSITES[t_low]}
+            return {"kind": "new_tab", "url": KNOWN_WEBSITES[t_low], "browser": br_id}
         if re.match(r"^(?:https?://\S+|[a-z0-9-]+\.(?:com|org|net|io|ai|dev|edu|gov|in|co)(?:/\S*)?)$", target, re.IGNORECASE):
-            return {"kind": "new_tab", "url": target}
+            return {"kind": "new_tab", "url": target, "browser": br_id}
 
     return None
 
@@ -819,6 +1134,10 @@ MACOS_APP_ALIASES: dict[str, str] = {
     "safari": "Safari",
     "firefox": "Firefox",
     "brave": "Brave Browser",
+    "brave browser": "Brave Browser",
+    "arc": "Arc",
+    "arc browser": "Arc",
+    "opera": "Opera",
     "edge": "Microsoft Edge",
     "vs code": "Visual Studio Code",
     "vscode": "Visual Studio Code",
@@ -2531,7 +2850,11 @@ def detect_mac_files_and_lazy_intent(
         return {"tool": "open_file", "query": re.sub(r"\s+folder$", "", m_open_folder_tail.group("q"), flags=re.IGNORECASE).strip()}
 
     m_open_ext = re.match(r"^(?:open|launch)\s+(?:the\s+|my\s+)?(?P<q>.+\.[a-z0-9]{2,5})\s*[.!?]*$", cleaned, re.IGNORECASE)
-    if m_open_ext and not re.match(r"^(?:https?://|\S+\.(?:com|org|net|io|ai|dev|edu|gov|in|co))\b", m_open_ext.group("q"), re.IGNORECASE):
+    if (
+        m_open_ext
+        and not re.search(r"https?://|\.(?:com|org|net|io|ai|dev|edu|gov|in|co|xyz|gg|tv|me)\b", m_open_ext.group("q"), re.IGNORECASE)
+        and not re.search(rf"^{_NAMED_BROWSER_PAT}\b|\b(?:in|on|using|via)\s+{_NAMED_BROWSER_PAT}\b", m_open_ext.group("q"), re.IGNORECASE)
+    ):
         return {"tool": "open_file", "query": m_open_ext.group("q").strip(" .!?\"'")}
 
     # 7. Move file/folder ("move Term 2 Math to COLLEGE folder", "move my latest download to Desktop")
@@ -2599,7 +2922,8 @@ def detect_mac_files_and_lazy_intent(
 
     # 12. Spotlight / Mac File Search (handles ALL natural conversational grammar!)
     not_other_domain = not re.search(
-        r"\b(?:google|youtube|web|online|internet|github|wikipedia|reddit|amazon|email|e-mail|mail|inbox|whatsapp|spotify|apple\s+music|weather|news|study\s+docs?)\b",
+        r"\b(?:google|youtube|web|online|internet|github|wikipedia|reddit|amazon|email|e-mail|mail|inbox|whatsapp|spotify|apple\s+music|weather|news|study\s+docs?)\b"
+        rf"|\b(?:in|on|using|via)\s+{_NAMED_BROWSER_PAT}\b",
         low,
     )
     if not_other_domain:
@@ -2957,7 +3281,7 @@ def detect_system_fast_intent(text: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 COMPUTER_ACTION_HINT_RE = re.compile(
-    r"\b(?:open|launch|start|close|quit|play|pause|resume|skip|search|find|locate|browse|tab|chrome|edge|safari|"
+    r"\b(?:open|launch|start|close|quit|play|pause|resume|skip|search|find|locate|browse|tab|browser|brave|chrome|edge|safari|arc|firefox|opera|"
     r"spotify|youtube|apple\s+music|music|volume|mute|unmute|dark\s+mode|light\s+mode|screenshot|brightness|"
     r"battery|cpu|ram|storage|disk|timer|pomodoro|clipboard|copied|copy|screen|lock|sleep|wi-?fi|ip\s+address|"
     r"folder|directory|desktop|downloads?|documents?|finder|reveal|create|make|move|rename|organize|tidy|sort|"
@@ -2978,40 +3302,42 @@ If the user is simply asking a general knowledge question, chatting, or no compu
 {"use_tools": false, "actions": []}
 
 Available safe tools (maximum 5 chained actions — NEVER delete any file or folder!):
-1. "open_browser_tab": {"url": "https://..."} (empty url opens a blank new Chrome tab)
-2. "browser_search": {"query": "...", "engine": "google|youtube|github|wikipedia|reddit|amazon"}
-3. "play_music": {"query": "song or artist", "app": "default|spotify|apple_music|youtube|youtube_music"}
-4. "set_default_music_app": {"app": "spotify|apple_music|youtube|youtube_music"}
-5. "media_control": {"action": "pause|resume|next|previous"}
-6. "open_app": {"app": "Visual Studio Code|Google Chrome|Spotify|Discord|Terminal|Calculator|Notes|Finder|..."}
-7. "close_app": {"app": "..."}  (Tier 3 confirmation required)
-8. "set_volume": {"level": 0-100} OR {"delta": -20..20} OR {"muted": true|false}
-9. "toggle_dark_mode": {"enable": true|false|null}
-10. "take_screenshot": {}
-11. "get_system_stats": {}
-12. "set_timer": {"seconds": 300, "label": "study"}
-13. "read_clipboard": {}
-14. "copy_to_clipboard": {"text": "exact text to copy"}
-15. "search_files": {"query": "optional filename/topic", "folder": "optional Desktop|Downloads|Documents|<folderName>", "file_type": "optional pdf|image|video|folder|doc|code", "recent_only": false}
-16. "list_files": {"folder": "Desktop|Downloads|Documents|<folderName>", "query": "optional filter"}
-17. "open_file": {"query": "filename or folder name", "folder": "optional Desktop|Downloads|Documents"}
-18. "reveal_in_finder": {"query": "filename or folder name", "folder": "optional"}
-19. "create_folder": {"name": "folder name or nested/path", "location": "Desktop|Downloads|Documents|<existingFolder>", "subfolders": ["optional", "subfolders"], "open_in_finder": false}
-20. "create_file": {"filename": "ideas.txt", "location": "Desktop|Downloads|Documents|<existingFolder>", "content_prompt": "optional description of content to write", "open_after": false}
-21. "move_file": {"source": "filename", "destination": "Desktop|Downloads|Documents|<folderName>"}
-22. "rename_file": {"source": "old filename", "new_name": "new filename", "folder": "optional"}
-23. "organize_folder": {"folder": "Downloads|Desktop|Documents", "screenshots_only": false}
-24. "summarize_file": {"query": "filename", "folder": "optional", "question": "optional focus"}
-25. "create_apple_note": {"title": "Note Title", "body": "optional content or prompt"}
-26. "manage_window": {"action": "left|right|maximize|center|minimize|hide_others", "app": "optional app name"}
-27. "set_brightness": {"direction": "up|down", "steps": 3}
-28. "list_running_apps": {}
-29. "get_wifi_info": {}
-30. "sleep_display": {}
-31. "screen_vision": {"question": "what to inspect on screen"}
-32. "lock_screen": {}  (Tier 3 confirmation required)
+1. "open_browser_tab": {"url": "https://...", "browser": "optional default|brave|chrome|safari|arc|firefox|edge|opera"} (empty url opens a blank new tab in that browser)
+2. "browser_search": {"query": "...", "engine": "google|youtube|github|wikipedia|reddit|amazon", "browser": "optional default|brave|chrome|safari|arc|firefox|edge|opera"}
+3. "set_default_browser": {"browser": "brave|chrome|safari|arc|firefox|edge|opera"}
+4. "play_music": {"query": "song or artist", "app": "default|spotify|apple_music|youtube|youtube_music"}
+5. "set_default_music_app": {"app": "spotify|apple_music|youtube|youtube_music"}
+6. "media_control": {"action": "pause|resume|next|previous"}
+7. "open_app": {"app": "Visual Studio Code|Brave Browser|Google Chrome|Safari|Spotify|Discord|Terminal|Calculator|Notes|Finder|..."}
+8. "close_app": {"app": "..."}  (Tier 3 confirmation required)
+9. "set_volume": {"level": 0-100} OR {"delta": -20..20} OR {"muted": true|false}
+10. "toggle_dark_mode": {"enable": true|false|null}
+11. "take_screenshot": {}
+12. "get_system_stats": {}
+13. "set_timer": {"seconds": 300, "label": "study"}
+14. "read_clipboard": {}
+15. "copy_to_clipboard": {"text": "exact text to copy"}
+16. "search_files": {"query": "optional filename/topic", "folder": "optional Desktop|Downloads|Documents|<folderName>", "file_type": "optional pdf|image|video|folder|doc|code", "recent_only": false}
+17. "list_files": {"folder": "Desktop|Downloads|Documents|<folderName>", "query": "optional filter"}
+18. "open_file": {"query": "filename or folder name", "folder": "optional Desktop|Downloads|Documents"}
+19. "reveal_in_finder": {"query": "filename or folder name", "folder": "optional"}
+20. "create_folder": {"name": "folder name or nested/path", "location": "Desktop|Downloads|Documents|<existingFolder>", "subfolders": ["optional", "subfolders"], "open_in_finder": false}
+21. "create_file": {"filename": "ideas.txt", "location": "Desktop|Downloads|Documents|<existingFolder>", "content_prompt": "optional description of content to write", "open_after": false}
+22. "move_file": {"source": "filename", "destination": "Desktop|Downloads|Documents|<folderName>"}
+23. "rename_file": {"source": "old filename", "new_name": "new filename", "folder": "optional"}
+24. "organize_folder": {"folder": "Downloads|Desktop|Documents", "screenshots_only": false}
+25. "summarize_file": {"query": "filename", "folder": "optional", "question": "optional focus"}
+26. "create_apple_note": {"title": "Note Title", "body": "optional content or prompt"}
+27. "manage_window": {"action": "left|right|maximize|center|minimize|hide_others", "app": "optional app name"}
+28. "set_brightness": {"direction": "up|down", "steps": 3}
+29. "list_running_apps": {}
+30. "get_wifi_info": {}
+31. "sleep_display": {}
+32. "screen_vision": {"question": "what to inspect on screen"}
+33. "lock_screen": {}  (Tier 3 confirmation required)
 
 Rules:
+- If the user specifies a browser (e.g. "open brave and search GTA5 on it", "open github in Safari"), ALWAYS pass `"browser": "brave"` (or `"safari"`, `"chrome"`, etc.) into `browser_search` or `open_browser_tab` instead of splitting into separate `open_app` + Chrome calls.
 - NEVER delete, remove, erase, or trash files or folders (there is NO delete tool!).
 - NEVER invent tools outside this list.
 - NEVER request credential reading or payments.

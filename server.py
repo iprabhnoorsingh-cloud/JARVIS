@@ -9402,6 +9402,35 @@ def set_default_music_app(app_raw: str) -> dict[str, Any]:
     return {"ok": True, "default_music_app": app_id, "label": lbl, "previous": prev, "message": msg}
 
 
+def get_default_browser() -> str:
+    """Read user's preferred default browser from config.json ('brave' | 'chrome' | 'safari' | 'arc' | 'firefox' | 'edge' | 'opera' | '')."""
+    cfg = load_config()
+    raw = str(cfg.get("default_browser") or "").strip()
+    return desktop_mod.normalize_browser_name(raw) or ""
+
+
+def set_default_browser(browser_raw: str) -> dict[str, Any]:
+    """Validate and persist the user's preferred default browser into config.json."""
+    bid = desktop_mod.normalize_browser_name(browser_raw)
+    if not bid:
+        return {
+            "ok": False,
+            "error": "Unsupported browser. Choose Brave, Google Chrome, Safari, Arc, Firefox, Microsoft Edge, or Opera.",
+        }
+    cfg = load_config()
+    prev = desktop_mod.normalize_browser_name(str(cfg.get("default_browser") or ""))
+    cfg["default_browser"] = bid
+    save_config(cfg)
+    lbl = desktop_mod.browser_app_label(bid)
+    prev_lbl = desktop_mod.browser_app_label(prev) if prev else ""
+    msg = (
+        f"Updated your default browser from {prev_lbl} to {lbl}, sir."
+        if (prev and prev != bid)
+        else f"Set {lbl} as your default browser, sir."
+    )
+    return {"ok": True, "default_browser": bid, "label": lbl, "previous": prev, "message": msg}
+
+
 def call_brain_with_image(
     entry: dict[str, Any],
     system_prompt: str,
@@ -9585,30 +9614,46 @@ def execute_desktop_tool_action(
             "policy_tier": policy_mod.TIER_1_AUTOPILOT,
         }
 
+    if t == "set_default_browser":
+        res = set_default_browser(str(a.get("browser") or a.get("app") or ""))
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": res.get("message") or res.get("error") or "",
+            "mode": "desktop · browser",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+            "default_browser": res.get("default_browser"),
+        }
+
     if t == "open_browser_tab":
-        res = desktop_mod.open_new_chrome_tab(str(a.get("url") or ""))
-        srcs = [{"title": res["url"], "url": res["url"], "source": "Browser", "date": "Now"}] if res.get("url", "").startswith("http") else []
+        chosen_browser = desktop_mod.normalize_browser_name(str(a.get("browser") or "")) or get_default_browser()
+        res = desktop_mod.open_new_chrome_tab(str(a.get("url") or ""), browser=chosen_browser)
+        src_lbl = str(res.get("browser_label") or "Browser")
+        srcs = [{"title": res["url"], "url": res["url"], "source": src_lbl, "date": "Now"}] if res.get("url", "").startswith("http") else []
         return {
             "ok": bool(res.get("ok")),
             "answer": str(res.get("answer") or ""),
             "mode": "desktop · browser",
             "sources": srcs,
             "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+            "browser": res.get("browser") or "",
         }
 
     if t == "browser_search":
+        chosen_browser = desktop_mod.normalize_browser_name(str(a.get("browser") or "")) or get_default_browser()
         res = desktop_mod.browser_search(
             str(a.get("query") or ""),
             engine=str(a.get("engine") or "google"),
             prefer_chrome=bool(a.get("prefer_chrome", True)),
+            browser=chosen_browser,
         )
-        srcs = [{"title": f'{res["engine"].title()}: {res["query"]}', "url": res["url"], "source": res["engine"].title(), "date": "Now"}] if res.get("url") else []
+        srcs = [{"title": f'{res["engine"].title()}: {res["query"]}', "url": res["url"], "source": res.get("browser_label") or res["engine"].title(), "date": "Now"}] if res.get("url") else []
         return {
             "ok": bool(res.get("ok")),
             "answer": str(res.get("answer") or ""),
             "mode": "desktop · browser",
             "sources": srcs,
             "policy_tier": policy_mod.TIER_1_AUTOPILOT,
+            "browser": res.get("browser") or "",
         }
 
     if t == "open_app":
@@ -10057,6 +10102,7 @@ def plan_computer_actions_with_llm(question: str, brain_entry: dict[str, Any]) -
     allowed_tools = {
         "open_browser_tab",
         "browser_search",
+        "set_default_browser",
         "play_music",
         "set_default_music_app",
         "media_control",
@@ -12809,6 +12855,10 @@ class JarvisHandler(BaseHTTPRequestHandler):
                         extra_d["active_timers"] = dres["active_timers"]
                     if dres.get("default_music_app"):
                         extra_d["default_music_app"] = dres["default_music_app"]
+                    if dres.get("default_browser"):
+                        extra_d["default_browser"] = dres["default_browser"]
+                    if dres.get("browser"):
+                        extra_d["browser"] = dres["browser"]
                     if dres.get("files"):
                         extra_d["files"] = dres["files"]
                     _record_and_reply(str(dres.get("answer") or ""), extra_d)
@@ -12819,7 +12869,7 @@ class JarvisHandler(BaseHTTPRequestHandler):
                 _multi_signals = sum(
                     1
                     for pat in (
-                        r"\b(?:open|launch)\s+(?!google\s+for\b)(?:chrome|vs\s*code|vscode|discord|terminal|notes|calculator|spotify|youtube|github|gmail|notion)\b",
+                        r"\b(?:open|launch)\s+(?!google\s+for\b)(?:chrome|brave|safari|arc|firefox|edge|opera|vs\s*code|vscode|discord|terminal|notes|calculator|spotify|youtube|github|gmail|notion)\b",
                         r"\bplay\s+(?!music\b)[a-z0-9]",
                         r"\b(?:volume|mute|unmute|dark\s+mode|light\s+mode|screenshot|brightness)\b",
                         r"\b(?:timer|pomodoro)\b",
@@ -12861,6 +12911,18 @@ class JarvisHandler(BaseHTTPRequestHandler):
                         )
                         return
 
+                    chg_browser = desktop_mod.detect_change_browser_intent(question)
+                    if chg_browser is not None:
+                        _reply_from_desktop_result(
+                            execute_desktop_tool_action(
+                                "set_default_browser",
+                                {"browser": chg_browser},
+                                brain_entry=brain_entry,
+                                question=question,
+                            )
+                        )
+                        return
+
                     play_intent = desktop_mod.detect_play_music_intent(question)
                     if play_intent is not None:
                         _reply_from_desktop_result(
@@ -12894,6 +12956,7 @@ class JarvisHandler(BaseHTTPRequestHandler):
                                     {
                                         "query": browser_intent["query"],
                                         "engine": browser_intent["engine"],
+                                        "browser": browser_intent.get("browser", ""),
                                         "prefer_chrome": browser_intent.get("prefer_chrome", True),
                                     },
                                     brain_entry=brain_entry,
@@ -12904,7 +12967,10 @@ class JarvisHandler(BaseHTTPRequestHandler):
                         _reply_from_desktop_result(
                             execute_desktop_tool_action(
                                 "open_browser_tab",
-                                {"url": browser_intent.get("url", "")},
+                                {
+                                    "url": browser_intent.get("url", ""),
+                                    "browser": browser_intent.get("browser", ""),
+                                },
                                 brain_entry=brain_entry,
                                 question=question,
                             )

@@ -7130,8 +7130,142 @@ class TestDesktopPilotAndUniversalTools(unittest.TestCase):
             "where is Bangalore",
             "find my emails from CodeAstra",
             "look up who won the match",
+            "search for GTA5 pdf on Brave",
         ):
             self.assertIsNone(desktop_mod.detect_mac_files_and_lazy_intent(non_mac), f"Falsely hijacked: {non_mac!r}")
+
+    def test_multi_browser_targeting_brave_safari_and_default_preference(self) -> None:
+        import desktop_actions as desktop_mod
+        import platform_bridge
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_p = Path(td) / "config.json"
+            cfg_p.write_text(
+                json.dumps(
+                    {
+                        "boot_brain": "normal",
+                        "default_music_app": "youtube",
+                        "default_browser": "",
+                        "brains": {
+                            "normal": {
+                                "provider": "openai",
+                                "base_url": "http://localhost:11434/v1",
+                                "model": "dolphin3:8b",
+                                "api_key": "ollama",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            calls: list[list[str]] = []
+
+            def fake_run(cmd, *args, **kwargs):
+                calls.append(list(cmd))
+                return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(server, "CONFIG_PATH", cfg_p), \
+                 mock.patch.object(platform_bridge, "is_macos", return_value=True), \
+                 mock.patch.object(desktop_mod.subprocess, "run", side_effect=fake_run):
+                # 1. Exact user repro: "open brave and search GTA5 on it" -> Brave Browser + clean query "GTA5"
+                st1, r1 = self._req("POST", "/chat", {"question": "open brave and search GTA5 on it"})
+                self.assertEqual(st1, 200)
+                self.assertEqual(r1["mode"], "desktop · browser")
+                self.assertEqual(r1.get("browser"), "brave")
+                self.assertIn("Brave Browser", r1["answer"])
+                self.assertIn("GTA5", r1["answer"])
+                self.assertNotIn("on it", r1["answer"].lower())
+                self.assertEqual(calls[-1], ["open", "-a", "Brave Browser", "https://www.google.com/search?q=GTA5"])
+
+                # 2. YouTube search in Brave
+                st2, r2 = self._req("POST", "/chat", {"question": "open brave and search for GTA5 on youtube"})
+                self.assertEqual(st2, 200)
+                self.assertEqual(calls[-1], ["open", "-a", "Brave Browser", "https://www.youtube.com/results?search_query=GTA5"])
+
+                # 3. Search <query> on Brave / YouTube in Safari / browser-first phrasing
+                st3, _ = self._req("POST", "/chat", {"question": "search for GTA5 on Brave"})
+                self.assertEqual(st3, 200)
+                self.assertEqual(calls[-1], ["open", "-a", "Brave Browser", "https://www.google.com/search?q=GTA5"])
+
+                st4, _ = self._req("POST", "/chat", {"question": "search YouTube for GTA5 in Safari"})
+                self.assertEqual(st4, 200)
+                self.assertEqual(calls[-1], ["open", "-a", "Safari", "https://www.youtube.com/results?search_query=GTA5"])
+
+                st5, _ = self._req("POST", "/chat", {"question": "in Brave search for Python asyncio"})
+                self.assertEqual(st5, 200)
+                self.assertEqual(calls[-1], ["open", "-a", "Brave Browser", "https://www.google.com/search?q=Python+asyncio"])
+
+                # 4. Open site / domain in Brave & Safari
+                st6, _ = self._req("POST", "/chat", {"question": "open github in Brave"})
+                self.assertEqual(st6, 200)
+                self.assertEqual(calls[-1], ["open", "-a", "Brave Browser", "https://github.com"])
+
+                st7, _ = self._req("POST", "/chat", {"question": "open Safari and go to leetcode.com"})
+                self.assertEqual(st7, 200)
+                self.assertEqual(calls[-1], ["open", "-a", "Safari", "https://leetcode.com"])
+
+                # 5. Blank new tab in Brave & Safari uses AppleScript for that exact browser
+                st8, r8 = self._req("POST", "/chat", {"question": "open a new tab in Brave"})
+                self.assertEqual(st8, 200)
+                self.assertEqual(calls[-1][0], "osascript")
+                self.assertIn('tell application "Brave Browser"', calls[-1][2])
+                self.assertIn("Brave Browser", r8["answer"])
+
+                st9, r9 = self._req("POST", "/chat", {"question": "open a new Safari tab"})
+                self.assertEqual(st9, 200)
+                self.assertEqual(calls[-1][0], "osascript")
+                self.assertIn('tell application "Safari"', calls[-1][2])
+                self.assertIn("Safari", r9["answer"])
+
+                # 6. Default browser voice preference + one-off override
+                st_def, r_def = self._req("POST", "/chat", {"question": "use Brave as my default browser"})
+                self.assertEqual(st_def, 200)
+                self.assertEqual(r_def.get("default_browser"), "brave")
+                self.assertEqual(json.loads(cfg_p.read_text(encoding="utf-8"))["default_browser"], "brave")
+
+                # Unspecified browser now uses saved Brave default
+                st_def_use, _ = self._req("POST", "/chat", {"question": "open github"})
+                self.assertEqual(st_def_use, 200)
+                self.assertEqual(calls[-1], ["open", "-a", "Brave Browser", "https://github.com"])
+
+                # One-off override uses Safari WITHOUT changing saved default
+                st_ov, _ = self._req("POST", "/chat", {"question": "open github in Safari"})
+                self.assertEqual(st_ov, 200)
+                self.assertEqual(calls[-1], ["open", "-a", "Safari", "https://github.com"])
+                self.assertEqual(json.loads(cfg_p.read_text(encoding="utf-8"))["default_browser"], "brave")
+
+                # Switch default from Brave to Chrome
+                st_sw, r_sw = self._req("POST", "/chat", {"question": "change my default browser from Brave to Chrome"})
+                self.assertEqual(st_sw, 200)
+                self.assertEqual(r_sw.get("default_browser"), "chrome")
+                self.assertEqual(json.loads(cfg_p.read_text(encoding="utf-8"))["default_browser"], "chrome")
+
+                # 7. Real LLM tool planner passes browser="brave" cleanly
+                llm_plan = json.dumps({
+                    "use_tools": True,
+                    "actions": [
+                        {"tool": "browser_search", "args": {"query": "GTA5", "engine": "google", "browser": "brave"}},
+                    ],
+                })
+                with mock.patch.object(server, "call_brain", return_value=llm_plan):
+                    planned = server.plan_computer_actions_with_llm(
+                        "pull up GTA5 in Brave please",
+                        {"provider": "gemini", "model": "gemini-3.5-flash-lite"},
+                    )
+                self.assertEqual(len(planned), 1)
+                self.assertEqual(planned[0]["tool"], "browser_search")
+                self.assertEqual(planned[0]["args"].get("browser"), "brave")
+                exec_res = server.execute_desktop_tool_action(
+                    planned[0]["tool"],
+                    planned[0]["args"],
+                    brain_entry={"provider": "gemini", "model": "gemini-3.5-flash-lite"},
+                )
+                self.assertTrue(exec_res["ok"])
+                self.assertEqual(calls[-1], ["open", "-a", "Brave Browser", "https://www.google.com/search?q=GTA5"])
+
+        # 8. Non-hijacking regression: "open google for Python docs" & "search Google for ..." stay on web · google
+        self.assertIsNone(desktop_mod.detect_browser_action_intent("open google for Python docs"))
+        self.assertIsNone(desktop_mod.detect_browser_action_intent("search Google for Python decorators"))
 
 
 if __name__ == "__main__":
