@@ -7606,6 +7606,139 @@ class TestDesktopPilotAndUniversalTools(unittest.TestCase):
         self.assertEqual(parsed_logs, {"tool": "search_files", "query": "call logs", "folder": "desktop", "file_type": ""})
         self.assertIsNone(desktop_mod.detect_mac_files_and_lazy_intent("transfer money to Rahul"))
 
+    def test_compound_find_and_transfer_stt_acronyms_and_per_root_walk(self) -> None:
+        import desktop_actions as desktop_mod
+
+        # 1. Parser checks across exact user voice transcripts & bonus lazy compounds
+        p1 = desktop_mod.detect_mac_files_and_lazy_intent(
+            "find the file gow in my computer and transfer it inside God of war"
+        )
+        self.assertEqual(
+            p1,
+            {
+                "tool": "find_and_move_file",
+                "query": "gow",
+                "source_folder": "",
+                "file_type": "",
+                "prefer_kind": "file",
+                "destination": "God of war",
+            },
+        )
+        # Exact Chrome STT transcript ("g o w" + "transfer rate")
+        p2 = desktop_mod.detect_mac_files_and_lazy_intent(
+            "find a file called g o w in my computer and transfer rate into God of War"
+        )
+        self.assertEqual(
+            p2,
+            {
+                "tool": "find_and_move_file",
+                "query": "gow",
+                "source_folder": "",
+                "file_type": "",
+                "prefer_kind": "file",
+                "destination": "God of War",
+            },
+        )
+        # Exact literal title ("God of War" -> GodOfWar/GoW.exe)
+        p3 = desktop_mod.detect_mac_files_and_lazy_intent(
+            "find a file called God of War in my computer and transfer it inside God of War"
+        )
+        self.assertEqual(
+            p3,
+            {
+                "tool": "find_and_move_file",
+                "query": "God of War",
+                "source_folder": "",
+                "file_type": "",
+                "prefer_kind": "file",
+                "destination": "God of War",
+            },
+        )
+        # Bonus lazy compounds
+        self.assertEqual(
+            desktop_mod.detect_mac_files_and_lazy_intent("find GoW.exe in my computer and open it"),
+            {"tool": "open_file", "query": "GoW.exe", "folder": ""},
+        )
+        self.assertEqual(
+            desktop_mod.detect_mac_files_and_lazy_intent("search for GoW.exe in Documents and show it in Finder"),
+            {"tool": "reveal_in_finder", "query": "GoW.exe", "folder": "Documents"},
+        )
+        self.assertEqual(
+            desktop_mod.detect_mac_files_and_lazy_intent("find savegame.txt in Downloads and rename it to backup.txt"),
+            {"tool": "rename_file", "source": "savegame.txt", "folder": "Downloads", "new_name": "backup.txt"},
+        )
+        p_new = desktop_mod.detect_mac_files_and_lazy_intent(
+            "find GoW.exe in my computer and transfer it into a new folder called MyGames"
+        )
+        self.assertEqual(p_new["tool"], "create_folder_and_move")
+        self.assertEqual(p_new["name"], "MyGames")
+        self.assertEqual(p_new["source"], "GoW.exe")
+
+        # Non-hijack check: "Tom and Jerry" has no action verb after 'and', stays simple search
+        p_tj = desktop_mod.detect_mac_files_and_lazy_intent("find Tom and Jerry on my Desktop")
+        self.assertEqual(p_tj, {"tool": "search_files", "query": "Tom and Jerry", "folder": "Desktop", "file_type": ""})
+
+        # 2. Spaced-acronym and compact alphanumeric matching
+        self.assertTrue(desktop_mod._tokens_match_name("g o w", "GoW.exe"))
+        self.assertTrue(desktop_mod._tokens_match_name("God of War", "GodOfWar"))
+        self.assertTrue(desktop_mod._tokens_match_name("God of War", "God-of-War-SteamRIP.com"))
+
+        # 3. End-to-end HTTP /chat test with real nested ~/Documents/God-of-War-SteamRIP.com/GodOfWar/GoW.exe
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+            desktop = fake_home / "Desktop"
+            downloads = fake_home / "Downloads"
+            documents = fake_home / "Documents"
+            desktop.mkdir()
+            downloads.mkdir()
+            gow_dir = documents / "God-of-War-SteamRIP.com" / "GodOfWar"
+            gow_dir.mkdir(parents=True)
+            gow_exe = gow_dir / "GoW.exe"
+            gow_exe.write_text("binary-placeholder", encoding="utf-8")
+
+            # Disable mdfind so we also prove pure os.walk + depth=4 finds the file inside Documents!
+            with mock.patch.object(desktop_mod.Path, "home", return_value=fake_home), \
+                 mock.patch.object(desktop_mod.platform_bridge, "is_macos", return_value=False):
+                # A) Exact Chrome STT transcript ("g o w" + "transfer rate")
+                st1, r1 = self._req(
+                    "POST",
+                    "/chat",
+                    {"question": "find a file called g o w in my computer and transfer rate into God of War"},
+                )
+                self.assertEqual(st1, 200)
+                self.assertEqual(r1["mode"], "desktop · files")
+                self.assertTrue((desktop / "God of War" / "GoW.exe").is_file())
+                self.assertFalse(gow_exe.exists())
+                self.assertTrue(r1.get("undo_id"))
+
+                # Undo restores GoW.exe back to Documents/.../GodOfWar/ without deleting desktop folder
+                st_u1, _ = self._req("POST", "/chat", {"question": "undo that"})
+                self.assertEqual(st_u1, 200)
+                self.assertTrue(gow_exe.is_file())
+                self.assertTrue((desktop / "God of War").is_dir())
+
+                # B) Exact literal title ("find a file called God of War ... and transfer it inside God of War")
+                # Uses existing Desktop/God of War destination + acronym fallback to pick GoW.exe inside GodOfWar/
+                st2, r2 = self._req(
+                    "POST",
+                    "/chat",
+                    {"question": "find a file called God of War in my computer and transfer it inside God of War"},
+                )
+                self.assertEqual(st2, 200)
+                self.assertEqual(r2["mode"], "desktop · files")
+                self.assertTrue((desktop / "God of War" / "GoW.exe").is_file())
+                self.assertFalse(gow_exe.exists())
+
+                # C) Missing source file MUST NOT create an empty destination folder on Desktop
+                st3, r3 = self._req(
+                    "POST",
+                    "/chat",
+                    {"question": "find a file called NonExistent999 in my computer and transfer it inside ShouldNotCreate"},
+                )
+                self.assertEqual(st3, 200)
+                self.assertIn("found no", r3["answer"].lower())
+                self.assertFalse((desktop / "ShouldNotCreate").exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

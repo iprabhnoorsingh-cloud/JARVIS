@@ -1855,12 +1855,27 @@ def _entry_metadata(p: Path) -> dict[str, Any]:
     }
 
 
+def _collapse_spaced_acronyms(text: str) -> str:
+    """Collapse spoken spelled-out letter sequences like 'g o w' -> 'gow' or 'd s a' -> 'dsa'."""
+    return re.sub(
+        r"\b[A-Za-z](?:\s+[A-Za-z]){1,5}\b",
+        lambda m: re.sub(r"\s+", "", m.group(0)),
+        str(text or ""),
+    )
+
+
 def _tokens_match_name(query: str, name: str) -> bool:
-    q = re.sub(r"[_\-\.\s]+", " ", str(query or "").lower()).strip()
+    q_raw = _collapse_spaced_acronyms(str(query or ""))
+    q = re.sub(r"[_\-\.\s]+", " ", q_raw.lower()).strip()
     n = re.sub(r"[_\-\.\s]+", " ", str(name or "").lower()).strip()
     if not q:
         return True
     if q in n:
+        return True
+    # Compact alphanumeric match: "God of War" matches "GodOfWar", "g o w" matches "GoW.exe"
+    q_compact = re.sub(r"[^a-z0-9]+", "", q)
+    n_compact = re.sub(r"[^a-z0-9]+", "", n)
+    if len(q_compact) >= 2 and q_compact in n_compact:
         return True
     toks = [t for t in q.split() if len(t) >= 2 and t not in ("the", "my", "file", "folder", "called", "named")]
     return bool(toks) and all(t in n for t in toks)
@@ -1877,9 +1892,10 @@ def search_mac_files(
     Fast Mac-wide Spotlight (mdfind) + bounded recursive walk across safe user folders.
     NEVER touches credentials, hidden files, or system paths.
     """
-    clean_q = str(query or "").strip(" \t\r\n.,!?\"'")
+    clean_q = _collapse_spaced_acronyms(str(query or "").strip(" \t\r\n.,!?\"'"))
     ft_low = str(file_type or "").strip().lower()
     want_dirs_only = ft_low in ("folder", "folders", "dir", "directory", "directories")
+    want_files_only = ft_low in ("file_only", "files_only", "only_files")
     allowed_exts = _FILE_TYPE_EXTENSIONS.get(ft_low)
 
     roots: list[Path] = []
@@ -1905,10 +1921,14 @@ def search_mac_files(
     # Pass 1: Native macOS Spotlight (mdfind) — sub-200ms index query when searching by keyword
     if platform_bridge.is_macos() and Path("/usr/bin/mdfind").is_file() and clean_q and not recent_only:
         safe_md_q = clean_q.replace("\\", "").replace('"', "").replace("'", "")
+        compact_md_q = re.sub(r"[^A-Za-z0-9]+", "", safe_md_q)
+        md_expr = f'kMDItemFSName == "*{safe_md_q}*"cdw'
+        if len(compact_md_q) >= 2 and compact_md_q.lower() != safe_md_q.lower():
+            md_expr = f'({md_expr} || kMDItemFSName == "*{compact_md_q}*"cdw)'
         for rdir in roots[:4]:
             try:
                 proc = subprocess.run(
-                    ["/usr/bin/mdfind", "-onlyin", str(rdir), f'kMDItemFSName == "*{safe_md_q}*"cdw'],
+                    ["/usr/bin/mdfind", "-onlyin", str(rdir), md_expr],
                     capture_output=True,
                     text=True,
                     timeout=3.0,
@@ -1926,12 +1946,12 @@ def search_mac_files(
             except Exception:
                 continue
 
-    # Pass 2: Fast bounded filesystem walk (catches fresh files not yet indexed by Spotlight + recency/type queries)
+    # Pass 2: Fast bounded filesystem walk with a PER-ROOT budget (so a busy Desktop never starves Downloads/Documents)
     skip_dirs = {"node_modules", ".git", ".venv", "__pycache__", "build", "dist", ".next", "Pods", "DerivedData"}
-    max_depth = 1 if (recent_only and folder) else 3
-    walked = 0
+    max_depth = 1 if (recent_only and folder) else 4
     for rdir in roots:
         base_depth = len(rdir.parts)
+        walked_root = 0
         try:
             for cur_root, dirnames, filenames in os.walk(rdir):
                 cur_p = Path(cur_root)
@@ -1940,20 +1960,21 @@ def search_mac_files(
                     d for d in dirnames
                     if not d.startswith(".") and d not in skip_dirs and not d.endswith(".app") and not d.endswith(".photoslibrary")
                 ]
-                if depth > max_depth or walked > 2500:
+                if depth > max_depth or walked_root > 2500:
                     dirnames[:] = []
                     continue
-                for dn in dirnames:
-                    dp = cur_p / dn
-                    walked += 1
-                    if _is_safe_user_path(dp) and _tokens_match_name(clean_q, dn):
-                        found_paths[str(dp.resolve())] = dp.resolve()
+                if not want_files_only:
+                    for dn in dirnames:
+                        dp = cur_p / dn
+                        walked_root += 1
+                        if _is_safe_user_path(dp) and _tokens_match_name(clean_q, dn):
+                            found_paths[str(dp.resolve())] = dp.resolve()
                 if not want_dirs_only:
                     for fn in filenames:
                         if fn.startswith("."):
                             continue
                         fp = cur_p / fn
-                        walked += 1
+                        walked_root += 1
                         if _is_safe_user_path(fp) and _tokens_match_name(clean_q, fn):
                             found_paths[str(fp.resolve())] = fp.resolve()
         except Exception:
@@ -1964,6 +1985,8 @@ def search_mac_files(
     for p in found_paths.values():
         if want_dirs_only and not p.is_dir():
             continue
+        if want_files_only and p.is_dir():
+            continue
         if allowed_exts is not None:
             if p.is_dir() or p.suffix.lower() not in allowed_exts:
                 continue
@@ -1972,10 +1995,12 @@ def search_mac_files(
         metas.append(_entry_metadata(p))
 
     q_low = clean_q.lower()
+    q_compact = re.sub(r"[^a-z0-9]+", "", q_low)
     metas.sort(
         key=lambda m: (
             1 if (q_low and m["name"].lower() == q_low) else 0,
             1 if (q_low and Path(m["name"]).stem.lower() == q_low) else 0,
+            1 if (q_compact and re.sub(r"[^a-z0-9]+", "", Path(m["name"]).stem.lower()) == q_compact) else 0,
             m["mtime"],
         ),
         reverse=True,
@@ -2160,6 +2185,128 @@ def reveal_in_finder(query_or_path: str, folder: str = "") -> dict[str, Any]:
         "answer": f'Revealed "{target.name}" in Finder, sir.' if ok else f"Could not reveal {target.name}: {err}",
         "error": err,
     }
+
+
+def find_and_move_safe_file(
+    query: str,
+    dest_folder: str,
+    source_folder: str = "",
+    file_type: str = "",
+    prefer_kind: str = "",
+) -> dict[str, Any]:
+    """
+    Compound safe Find + Move/Transfer in one turn:
+    - Searches user folders (honoring file-only preference when the user asked for a 'file').
+    - Supports spaced-acronym queries ('g o w' -> GoW.exe) and acronym-inside-matching-folder fallback
+      ('God of War' -> GoW.exe inside GodOfWar/).
+    - Never picks the destination folder itself as the source, never creates empty folders on search miss,
+      and records exact from_path/to_path for instant Undo.
+    """
+    clean_q = _collapse_spaced_acronyms(str(query or "").strip(" \t\r\n.,!?\"'"))
+    clean_dst = str(dest_folder or "").strip(" \t\r\n.,!?\"'")
+    if not clean_q:
+        return {"ok": False, "answer": "Please tell me which file or folder you want me to find and transfer, sir.", "error": "Missing source query."}
+    if not clean_dst:
+        return {"ok": False, "answer": "Please tell me which folder you want me to transfer it into, sir.", "error": "Missing destination."}
+
+    existing_dst = _resolve_safe_directory(clean_dst, create_if_subpath=False)
+    existing_dst_res = existing_dst.resolve() if existing_dst is not None else None
+    pref = str(prefer_kind or "").strip().lower()
+    ft_eff = str(file_type or "").strip().lower()
+    if pref == "file" and not ft_eff:
+        ft_eff = "file_only"
+    elif pref == "folder" and not ft_eff:
+        ft_eff = "folder"
+
+    def _valid_candidates(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for item in items:
+            p = Path(str(item.get("path") or "")).resolve()
+            if not p.exists() or not _is_safe_user_path(p):
+                continue
+            if existing_dst_res is not None:
+                if p == existing_dst_res:
+                    continue
+                if p.is_dir() and p in existing_dst_res.parents:
+                    continue
+            out.append(item)
+        return out
+
+    sr = search_mac_files(query=clean_q, folder=source_folder, file_type=ft_eff, limit=15)
+    candidates = _valid_candidates(list(sr.get("files") or []))
+
+    # Secondary fallback when user asked for a 'file' by multi-word title (e.g. "God of War")
+    # and the actual file inside the matching folder uses its initials (e.g. GodOfWar/GoW.exe).
+    if not candidates and pref == "file":
+        words = [w for w in re.split(r"[\s_\-]+", clean_q) if w]
+        acronym = "".join(w[0].lower() for w in words) if len(words) >= 2 else ""
+        if len(acronym) >= 2:
+            folder_hits = _valid_candidates(
+                list(search_mac_files(query=clean_q, folder=source_folder, file_type="folder", limit=5).get("files") or [])
+            )
+            acro_matches: list[dict[str, Any]] = []
+            for fh in folder_hits:
+                f_dir = Path(str(fh["path"])).resolve()
+                try:
+                    for cur_root, dirnames, filenames in os.walk(f_dir):
+                        cur_p = Path(cur_root)
+                        if len(cur_p.parts) - len(f_dir.parts) > 2:
+                            dirnames[:] = []
+                            continue
+                        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                        for fn in filenames:
+                            if fn.startswith("."):
+                                continue
+                            fp = (cur_p / fn).resolve()
+                            if _is_safe_user_path(fp) and re.sub(r"[^a-z0-9]+", "", fp.stem.lower()) == acronym:
+                                acro_matches.append(_entry_metadata(fp))
+                except Exception:
+                    continue
+            if acro_matches:
+                acro_matches.sort(key=lambda m: m["mtime"], reverse=True)
+                candidates = acro_matches
+
+    # Final fallback if user said "file" casually to refer to a folder (only when not self-containing)
+    if not candidates and ft_eff == "file_only":
+        any_sr = search_mac_files(query=clean_q, folder=source_folder, file_type="", limit=10)
+        candidates = _valid_candidates(list(any_sr.get("files") or []))
+
+    if not candidates:
+        scope = source_folder if source_folder else "your Mac folders (Desktop, Downloads, Documents)"
+        noun = "file" if pref == "file" else ("folder" if pref == "folder" else "item")
+        return {
+            "ok": False,
+            "files": [],
+            "answer": f'I searched {scope} and found no {noun} matching "{clean_q}" to transfer, sir.',
+            "error": "Source not found.",
+        }
+
+    picked = candidates[0]
+    src_path = Path(str(picked["path"])).resolve()
+    src_parent = src_path.parent.name
+    created_new_dst = existing_dst is None
+
+    mv_res = move_safe_file(str(src_path), clean_dst, source_folder=source_folder)
+    if not mv_res.get("ok"):
+        return mv_res
+
+    dst_path = Path(str(mv_res.get("to_path") or "")).resolve()
+    dst_parent = dst_path.parent.name
+    if str(mv_res.get("from_path") or "") == str(mv_res.get("to_path") or ""):
+        return mv_res
+
+    if created_new_dst:
+        ans = (
+            f'Found "{src_path.name}" in {src_parent}, created folder "{dst_parent}" on Desktop, '
+            f'and moved it inside, sir. Say "undo that" if you want it moved back.'
+        )
+    else:
+        ans = (
+            f'Found "{src_path.name}" in {src_parent} and moved it into {dst_parent}, sir. '
+            'Say "undo that" if you want it moved back.'
+        )
+    mv_res["answer"] = ans
+    return mv_res
 
 
 def move_safe_file(source_query_or_path: str, dest_folder: str, source_folder: str = "") -> dict[str, Any]:
@@ -2754,10 +2901,73 @@ def _normalize_search_loc_and_type(loc_raw: str, ftype_raw: str, query_raw: str)
         q,
         flags=re.IGNORECASE,
     ).strip(" .!?\"'")
+    q = _collapse_spaced_acronyms(q)
     # If the user only asked for a type ("find all pdfs on Desktop"), query string should be ""
     if ft and q.lower() in (ft, ft.rstrip("s"), "files", "file", "all"):
         q = ""
     return q, loc, ft
+
+
+def _parse_find_subject_clause(find_body: str) -> tuple[str, str, str, str]:
+    """
+    Parse the search half of a compound command like:
+      - 'the file gow in my computer'
+      - 'a file called g o w in my computer'
+      - 'my Downloads for resume.pdf'
+      - 'a file call God of War on my Mac'
+    Returns (query, folder, file_type, prefer_kind) where prefer_kind is 'file' | 'folder' | ''.
+    """
+    fb = str(find_body or "").strip(" \t\r\n.,!?\"'")
+    loc_raw = ""
+    ftype_raw = ""
+    rest = fb
+
+    # Location-first form: "my computer for a file called gow" / "in Downloads for resume.pdf"
+    m_lf = re.match(
+        r"^(?:(?:on|in|inside|through|across)\s+)?(?:my\s+|the\s+|this\s+)?"
+        r"(?P<loc>mac|macbook|computer|laptop|pc|system|machine|local\s+(?:files|storage|drive)|"
+        r"desktop|downloads?|documents?|movies|pictures|music|[A-Za-z0-9_\- ]+?\s+(?:folder|directory))"
+        r"\s+(?:for|about)\s+(?P<rest>.+)$",
+        rest,
+        re.IGNORECASE,
+    )
+    if m_lf:
+        loc_raw = m_lf.group("loc") or ""
+        rest = (m_lf.group("rest") or "").strip()
+    else:
+        # Trailing location form: "a file called gow in my computer" / "resume.pdf in Downloads"
+        m_lt = re.match(
+            r"^(?P<rest>.+?)\s+(?:on|in|inside|from|across)\s+(?:my\s+|the\s+|this\s+)?(?P<loc>" + _LOCAL_DEVICE_LOC_PAT + r")$",
+            rest,
+            re.IGNORECASE,
+        )
+        if m_lt:
+            rest = (m_lt.group("rest") or "").strip()
+            loc_raw = m_lt.group("loc") or ""
+
+    m_ft = re.match(
+        r"^(?:(?:a|an|the|my|all|any|this|that)\s+)?"
+        r"(?P<ftype>file|files|folder|folders|directory|pdf|pdfs|image|images|photo|photos|screenshot|screenshots|video|videos|document|documents|doc|docs|ppt|slides|excel|zip|python)\b\s*"
+        r"(?P<after>.*)$",
+        rest,
+        re.IGNORECASE,
+    )
+    if m_ft:
+        ftype_raw = (m_ft.group("ftype") or "").strip().lower()
+        rest = (m_ft.group("after") or "").strip()
+        # Handle STT dropping '-ed' in "a file call God of War"
+        rest = re.sub(r"^(?:called|call|named|titled|with\s+(?:the\s+)?name|matching)\s+", "", rest, flags=re.IGNORECASE).strip()
+    else:
+        rest = re.sub(r"^(?:(?:a|an|the|my|this|that)\s+)?(?:called|named|titled|with\s+(?:the\s+)?name)\s+", "", rest, flags=re.IGNORECASE).strip()
+
+    prefer_kind = ""
+    if ftype_raw in ("folder", "folders", "directory"):
+        prefer_kind = "folder"
+    elif ftype_raw:
+        prefer_kind = "file"
+
+    q_val, loc_val, ft_val = _normalize_search_loc_and_type(loc_raw, ftype_raw, rest)
+    return q_val, loc_val, ft_val, prefer_kind
 
 
 def detect_mac_files_and_lazy_intent(
@@ -2862,6 +3072,86 @@ def detect_mac_files_and_lazy_intent(
                 "location": loc,
                 "source": src_ref,
             }
+
+    # 2A-2. Compound Find/Search + Action ("find the file gow in my computer and transfer it inside God of War",
+    #       "find a file called g o w in my computer and transfer rate into God of War",
+    #       "search Downloads for resume.pdf and move it to COLLEGE", "find GoW.exe and open it / show it in Finder")
+    m_find_act = re.match(
+        r"^(?:search(?:\s+for)?|look\s+(?:for|up)|find(?:\s+(?:me|out\s+where))?|locate)\s+"
+        r"(?P<find_body>.+?)"
+        r"(?:\s*,?\s*(?:and\s+then|and|then)\s+)"
+        r"(?P<act_body>(?:move|transfer|put|add|place|shift|store|drop|open|launch|show|reveal|rename)\b.+?)\s*[.!?]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if (
+        m_find_act
+        and not re.search(
+            r"\b(?:google|youtube|web|online|internet|github|wikipedia|reddit|amazon|email|e-mail|mail|inbox|whatsapp|spotify|apple\s+music|weather|news|study\s+docs?|money|funds|rupees|dollars|bank|upi|payment)\b"
+            rf"|\b(?:in|on|using|via)\s+{_NAMED_BROWSER_PAT}\b",
+            low,
+        )
+    ):
+        q_val, loc_val, ft_val, pref_kind = _parse_find_subject_clause(m_find_act.group("find_body"))
+        act_body = (m_find_act.group("act_body") or "").strip(" .!?\"'")
+        if q_val:
+            # A) Move/transfer into a NEW folder -> create_folder_and_move
+            m_fa_new = re.match(
+                r"^(?:move|transfer|put|add|place|shift|store|drop)\s+"
+                r"(?:(?:it|that|this|rate|that\s+(?:file|folder|one)|the\s+(?:file|folder|one)|this\s+(?:file|folder))\s+)?"
+                r"(?:to|into|inside|in)\s+(?:a\s+)?new\s+(?:folder|directory)\s+(?P<mk_rest>.+)$",
+                act_body,
+                re.IGNORECASE,
+            )
+            if m_fa_new:
+                nm, loc_new = _parse_create_folder_clause(m_fa_new.group("mk_rest"), default_location="Desktop")
+                if nm and nm.lower() not in ("a", "the", "new", "called", "named"):
+                    return {
+                        "tool": "create_folder_and_move",
+                        "name": nm,
+                        "location": loc_new,
+                        "source": q_val,
+                        "source_folder": loc_val,
+                        "prefer_kind": pref_kind,
+                    }
+
+            # B) Move/transfer into a destination folder (handles STT "transfer rate into ..." as "transfer it into ...")
+            m_fa_mv = re.match(
+                r"^(?:move|transfer|put|add|place|shift|store|drop)\s+"
+                r"(?:(?:it|that|this|rate|that\s+(?:file|folder|one)|the\s+(?:file|folder|one)|this\s+(?:file|folder))\s+)?"
+                r"(?:to|into|inside|in)\s+(?:my\s+|the\s+|this\s+|that\s+)?"
+                r"(?:(?:folder|directory)\s+(?:called\s+|named\s+)?)?(?P<dst>.+)$",
+                act_body,
+                re.IGNORECASE,
+            )
+            if m_fa_mv:
+                dst_clean = m_fa_mv.group("dst").strip(" .!?\"'")
+                if dst_clean:
+                    return {
+                        "tool": "find_and_move_file",
+                        "query": q_val,
+                        "source_folder": loc_val,
+                        "file_type": ft_val,
+                        "prefer_kind": pref_kind,
+                        "destination": dst_clean,
+                    }
+
+            # C) Open it
+            if re.match(r"^(?:open|launch)\s+(?:it|that|this|that\s+(?:file|folder)|the\s+(?:file|folder))$", act_body, re.IGNORECASE):
+                return {"tool": "open_file", "query": q_val, "folder": loc_val}
+
+            # D) Reveal/show it in Finder
+            if re.match(r"^(?:show|reveal)\s+(?:it|that|this|that\s+(?:file|folder))\s+in\s+finder$", act_body, re.IGNORECASE):
+                return {"tool": "reveal_in_finder", "query": q_val, "folder": loc_val}
+
+            # E) Rename it to <new_name>
+            m_fa_rn = re.match(
+                r"^rename\s+(?:it|that|this|that\s+(?:file|folder)|the\s+(?:file|folder))\s+to\s+(?P<new>.+)$",
+                act_body,
+                re.IGNORECASE,
+            )
+            if m_fa_rn:
+                return {"tool": "rename_file", "source": q_val, "folder": loc_val, "new_name": m_fa_rn.group("new").strip(" .!?\"'")}
 
     # 2B. Create Folder(s) ("create a folder called/named Hackathon on Desktop", "make a folder on Desktop named OS", "make a new folder for DSA")
     m_mk_multi = re.match(
@@ -3028,7 +3318,13 @@ def detect_mac_files_and_lazy_intent(
         rf"|\b(?:in|on|using|via)\s+{_NAMED_BROWSER_PAT}\b",
         low,
     )
-    if not_other_domain:
+    has_compound_action_tail = bool(
+        re.search(
+            r"\b(?:and|then)\s+(?:move|transfer|put|add|place|shift|store|drop|open|launch|show|reveal|rename|create|make)\b",
+            low,
+        )
+    )
+    if not_other_domain and not has_compound_action_tail:
         # 12A. Location-first: "search my computer for X", "search in Downloads for a pdf called Y", "check my Desktop for notes", "look inside COLLEGE folder for X"
         _loc_first_pat = (
             r"(?:(?:(?:on|in|inside|through|across)\s+)?(?:my\s+|the\s+|this\s+)?"
@@ -3396,7 +3692,7 @@ COMPUTER_ACTION_HINT_RE = re.compile(
     r"\b(?:open|launch|start|close|quit|play|pause|resume|skip|search|find|locate|browse|tab|browser|brave|chrome|edge|safari|arc|firefox|opera|"
     r"spotify|youtube|apple\s+music|music|volume|mute|unmute|dark\s+mode|light\s+mode|screenshot|brightness|"
     r"battery|cpu|ram|storage|disk|timer|pomodoro|clipboard|copied|copy|screen|lock|sleep|wi-?fi|ip\s+address|"
-    r"folder|directory|desktop|downloads?|documents?|finder|reveal|create|make|move|rename|organize|tidy|sort|"
+    r"folder|directory|desktop|downloads?|documents?|finder|reveal|create|make|move|transfer|rename|organize|tidy|sort|"
     r"apple\s+note|window|maximize|minimize|tile|left\s+half|right\s+half|hide\s+other|running\s+apps|"
     r"file|files|pdf|pdfs)\b",
     re.IGNORECASE,
@@ -3437,6 +3733,7 @@ Available safe tools (maximum 5 chained actions — NEVER delete any file or fol
 21. "create_folder_and_move": {"name": "new folder name", "location": "Desktop|Downloads|Documents|<existingFolder>", "source": "filename, path, or 'that file'/'it' from recent search", "open_in_finder": false}
 22. "create_file": {"filename": "ideas.txt", "location": "Desktop|Downloads|Documents|<existingFolder>", "content_prompt": "optional description of content to write", "open_after": false}
 23. "move_file": {"source": "filename", "destination": "Desktop|Downloads|Documents|<folderName>"}
+23b. "find_and_move_file": {"query": "filename to search", "destination": "Desktop|Downloads|Documents|<folderName>", "source_folder": "optional Desktop|Downloads|Documents", "prefer_kind": "optional file|folder"}
 24. "rename_file": {"source": "old filename", "new_name": "new filename", "folder": "optional"}
 25. "organize_folder": {"folder": "Downloads|Desktop|Documents", "screenshots_only": false}
 26. "summarize_file": {"query": "filename", "folder": "optional", "question": "optional focus"}

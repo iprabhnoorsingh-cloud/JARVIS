@@ -9909,7 +9909,17 @@ def execute_desktop_tool_action(
                 "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
             }
 
-        mv_res = desktop_mod.move_safe_file(src_target, new_folder_path)
+        src_folder_hint = str(a.get("source_folder") or "").strip()
+        pref_kind_hint = str(a.get("prefer_kind") or "").strip()
+        if pref_kind_hint and not os.path.isabs(src_target):
+            mv_res = desktop_mod.find_and_move_safe_file(
+                src_target,
+                new_folder_path,
+                source_folder=src_folder_hint,
+                prefer_kind=pref_kind_hint,
+            )
+        else:
+            mv_res = desktop_mod.move_safe_file(src_target, new_folder_path, source_folder=src_folder_hint)
         if not mv_res.get("ok"):
             if mk_res.get("files"):
                 with STATE.lock:
@@ -10034,6 +10044,33 @@ def execute_desktop_tool_action(
             return {"ok": False, "answer": "Your Downloads folder is currently empty, sir.", "mode": "desktop · files", "policy_tier": policy_mod.TIER_1_AUTOPILOT}
         a = {"source": hits[0]["path"], "destination": a.get("destination") or "Desktop"}
         t = "move_file"
+
+    if t == "find_and_move_file":
+        res = desktop_mod.find_and_move_safe_file(
+            query=str(a.get("query") or a.get("source") or ""),
+            dest_folder=str(a.get("destination") or a.get("dest") or "Desktop"),
+            source_folder=str(a.get("source_folder") or a.get("folder") or ""),
+            file_type=str(a.get("file_type") or ""),
+            prefer_kind=str(a.get("prefer_kind") or ""),
+        )
+        uid = None
+        if res.get("ok") and res.get("from_path") and res.get("to_path") and res["from_path"] != res["to_path"]:
+            uid = POLICY.log_undoable_action(
+                "file_move",
+                f'Move {Path(res["to_path"]).name}',
+                {"from_path": res["from_path"], "to_path": res["to_path"]},
+            )
+        if res.get("files"):
+            with STATE.lock:
+                STATE["last_found_files"] = list(res["files"])
+        return {
+            "ok": bool(res.get("ok")),
+            "answer": str(res.get("answer") or ""),
+            "undo_id": uid,
+            "files": res.get("files") or [],
+            "mode": "desktop · files",
+            "policy_tier": policy_mod.TIER_2_ACT_WITH_UNDO,
+        }
 
     if t == "move_file":
         res = desktop_mod.move_safe_file(
@@ -10225,6 +10262,7 @@ def plan_computer_actions_with_llm(
         "create_folder",
         "create_folder_and_move",
         "create_file",
+        "find_and_move_file",
         "move_file",
         "rename_file",
         "organize_folder",
