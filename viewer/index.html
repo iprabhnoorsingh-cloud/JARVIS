@@ -1504,8 +1504,13 @@
     (function () {
       // Wait window (ms) after the last speech chunk before dispatching the combined sentence.
       const FINISH_MS = 900;
+      const FOLLOWUP_WINDOW_MS = 15000;
+      const CHAT_FETCH_TIMEOUT_MS = 40000;
+      const MIC_RESUME_DELAY_MS = 450;
+      const MIC_START_VERIFY_MS = 2500;
       const IS_MUTED = new URLSearchParams(window.location.search).get('mute') === '1';
       const WAKE_WORD_RE = /(?:^|[\s,]+)(?:(?:hey|hi|ok|okay|yo|hello)[\s,]+)?(?:jarvis|jarves|jarvas|javis|jervis)\b[\s,.:;-]*(.*)$/i;
+      const FOLLOWUP_DISMISS_RE = /^(?:thanks?|thank\s+you(?:\s+jarvis)?|that(?:'s|\s+is)\s+all|never\s*mind|all\s+good|i(?:'m|\s+am)\s+good|dismiss|bye(?:\s+jarvis)?|okay\s+thanks?)[.!?]*$/i;
 
       if (typeof GRAPH === 'undefined' || !GRAPH || !Array.isArray(GRAPH.nodes)) {
         document.getElementById('graph-stats').textContent = 'Missing graph-data.js — run python3 build.py first.';
@@ -2276,6 +2281,7 @@
       let activeUtterance = null;
       let speechKeepaliveTimer = null;
       let speechWatchdogTimer = null;
+      let speechMaxCeilingTimer = null;
       let speechStartedAt = 0;
 
       let isSpeaking = false;
@@ -2291,8 +2297,12 @@
       let consecutiveSpeechErrors = 0;
       let wakeHintTimer = null;
       let reviveMicTimer = null;
+      let micStartVerifyTimer = null;
+      let micStartRetries = 0;
       let idleMicRefreshTimer = null;
       let lastSpeechActivityAt = Date.now();
+      let followUpWindowUntil = 0;
+      let followUpWindowTimer = null;
 
       let speechBuffer = '';
       let finishTimer = null;
@@ -2349,6 +2359,39 @@
         },
       ];
 
+      function isFollowUpActive() {
+        return Date.now() < followUpWindowUntil;
+      }
+
+      function clearFollowUpWindow(refreshStatus = false) {
+        followUpWindowUntil = 0;
+        clearTimeout(followUpWindowTimer);
+        followUpWindowTimer = null;
+        if (refreshStatus && !isThinking && !isSpeaking) {
+          setVoiceStatus(isListening ? 'listening' : 'idle');
+        }
+      }
+
+      function openFollowUpWindow(durationMs = FOLLOWUP_WINDOW_MS, customLabel) {
+        if (!handsFree || manualStopRequested) return;
+        const ms = Math.max(4000, Number(durationMs) || FOLLOWUP_WINDOW_MS);
+        followUpWindowUntil = Date.now() + ms;
+        clearTimeout(followUpWindowTimer);
+        followUpWindowTimer = setTimeout(() => {
+          followUpWindowUntil = 0;
+          followUpWindowTimer = null;
+          if (!isThinking && !isSpeaking && isListening && handsFree) {
+            setVoiceStatus('listening');
+          }
+        }, ms + 60);
+        if (!isThinking && !isSpeaking) {
+          setVoiceStatus(
+            'listening',
+            customLabel || 'Listening for follow-up… (speak naturally, no wake word needed)'
+          );
+        }
+      }
+
       function setVoiceStatus(state, detail) {
         const normalized = state || 'idle';
         voiceStatusBar.dataset.state = normalized;
@@ -2358,7 +2401,9 @@
           voiceStatusDetail.textContent = detail;
         } else if (normalized === 'listening') {
           voiceStatusDetail.textContent = handsFree
-            ? 'Hands-free · say "Jarvis" or "Hey Jarvis"'
+            ? (isFollowUpActive()
+              ? 'Listening for follow-up… (speak naturally, no wake word needed)'
+              : 'Hands-free · say "Jarvis" or "Hey Jarvis"')
             : 'Speak your question…';
         } else if (normalized === 'thinking') {
           voiceStatusDetail.textContent = 'Consulting knowledge galaxy…';
@@ -2439,6 +2484,8 @@
         speechKeepaliveTimer = null;
         clearTimeout(speechWatchdogTimer);
         speechWatchdogTimer = null;
+        clearTimeout(speechMaxCeilingTimer);
+        speechMaxCeilingTimer = null;
         activeUtterance = null;
         isSpeaking = false;
         let wasActive = false;
@@ -2460,6 +2507,7 @@
         if (!('speechSynthesis' in window)) return;
 
         const primeOnly = Boolean(options && options.primeOnly);
+        const allowFollowUp = !(options && options.openFollowUp === false);
         const spoken = primeOnly ? '' : cleanForSpeech(text);
         if (!primeOnly && !spoken) return;
 
@@ -2477,6 +2525,12 @@
         } else {
           const wasActive = stopSpeaking(false);
           if (wasActive) delayMs = 40;
+          clearFollowUpWindow(false);
+          // Pause Chromium Web Speech cleanly during TTS so Chrome's AudioService never
+          // collides between TTS playback and mic capture (prevents Error -2 pipe death).
+          if (handsFree) {
+            pauseRecognitionForTTS();
+          }
 
           const voice = preferredVoice || selectBritishVoice();
           if (voice) {
@@ -2502,12 +2556,18 @@
             speechKeepaliveTimer = null;
             clearTimeout(speechWatchdogTimer);
             speechWatchdogTimer = null;
+            clearTimeout(speechMaxCeilingTimer);
+            speechMaxCeilingTimer = null;
             if (!isThinking) {
-              setVoiceStatus(isListening ? 'listening' : 'idle');
+              if (handsFree && allowFollowUp && !manualStopRequested) {
+                openFollowUpWindow(FOLLOWUP_WINDOW_MS);
+              } else {
+                setVoiceStatus(isListening ? 'listening' : 'idle');
+              }
             }
-            // Revive Chromium Web Speech stream after TTS finishes (macOS Chrome often
-            // silences continuous recognition across TTS playback or app-focus switches).
-            reviveHandsFreeMic(320);
+            // Wait 450ms after TTS ends so audio output & Chrome AudioService settle cleanly
+            // before launching a fresh Web Speech recognizer for follow-up turns.
+            reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
           };
 
           clearInterval(speechKeepaliveTimer);
@@ -2527,13 +2587,25 @@
             }
           }, 2500);
 
-          // Safety watchdog: if Chrome TTS fails to start within 3.5s, unblock mic cleanly
+          // Safety watchdog 1: if Chrome TTS fails to start within 3.5s, unblock mic cleanly
           clearTimeout(speechWatchdogTimer);
           speechWatchdogTimer = setTimeout(() => {
             if (activeUtterance === utterance && !utteranceDidStart && !window.speechSynthesis.speaking) {
               finishSpeaking();
             }
           }, 3500);
+
+          // Safety watchdog 2: dynamic max-duration ceiling so a hung macOS CoreSpeech utterance
+          // with speaking === true can NEVER lock isSpeaking permanently across follow-up turns.
+          const maxSpeechMs = Math.min(65000, Math.max(12000, spoken.length * 110 + 8000));
+          clearTimeout(speechMaxCeilingTimer);
+          speechMaxCeilingTimer = setTimeout(() => {
+            if (activeUtterance !== utterance) return;
+            try {
+              window.speechSynthesis.cancel();
+            } catch (_) {}
+            finishSpeaking();
+          }, maxSpeechMs);
 
           utterance.onstart = () => {
             if (activeUtterance !== utterance) return;
@@ -2556,6 +2628,7 @@
         } else {
           dispatchSpeech();
         }
+        return !primeOnly;
       }
 
       // Unlock Web Speech reliably on the user's first click/interaction, never before.
@@ -2589,6 +2662,7 @@
 
       function interruptJarvis(note) {
         clearSpeechBuffer();
+        clearFollowUpWindow(false);
         stopSpeaking(false);
         if (activeChatAbort) {
           activeChatAbort.abort();
@@ -2601,6 +2675,9 @@
           stopRecognition();
         }
         setVoiceStatus(handsFree && isListening ? 'listening' : 'idle', note);
+        if (handsFree && !manualStopRequested && !isListening) {
+          reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
+        }
       }
 
       btnVoiceStop.addEventListener('click', () => {
@@ -2656,32 +2733,55 @@
         }
 
         if (handsFree) {
-          // Wake word gate: only sentences containing "Jarvis" / "Hey Jarvis" are sent.
-          // Anything without the wake word is never logged or sent anywhere, but show a brief
-          // local hint so the user can see the microphone IS picking up their voice.
+          const followUpActive = isFollowUpActive();
           const match = WAKE_WORD_RE.exec(phrase);
-          if (!match) {
-            if (!isThinking && !isSpeaking) {
-              setVoiceStatus('listening', `Heard "${phrase.slice(0, 42)}" — say "Jarvis …" or click Mic`);
-              clearTimeout(wakeHintTimer);
-              wakeHintTimer = setTimeout(() => {
-                if (!isThinking && !isSpeaking && isListening) {
-                  setVoiceStatus('listening');
-                }
-              }, 2400);
-            }
+
+          // Inside the 15s follow-up window, let the user cleanly close the conversation with "thanks" / "that's all"
+          if (followUpActive && !match && FOLLOWUP_DISMISS_RE.test(phrase)) {
+            clearFollowUpWindow(false);
+            setVoiceStatus('listening', 'Standing by — say "Jarvis …" whenever you need me');
+            clearTimeout(wakeHintTimer);
+            wakeHintTimer = setTimeout(() => {
+              if (!isThinking && !isSpeaking && isListening && !isFollowUpActive()) {
+                setVoiceStatus('listening');
+              }
+            }, 2400);
             return;
           }
-          clearTimeout(wakeHintTimer);
-          const command = (match[1] || '').trim();
-          if (!command) {
-            if (!isThinking && !isSpeaking) {
-              setVoiceStatus('listening', 'Yes sir — listening for your command…');
+
+          if (match) {
+            clearTimeout(wakeHintTimer);
+            const command = (match[1] || '').trim();
+            if (!command) {
+              // Standalone "Jarvis" / "Hey Jarvis" opens a direct listen window for the next spoken phrase
+              openFollowUpWindow(12000, 'Yes sir — listening for your command…');
+              return;
             }
+            clearFollowUpWindow(false);
+            setVoiceStatus('heard', `"${command}"`);
+            dispatchUtterance(command);
             return;
           }
-          setVoiceStatus('heard', `"${command}"`);
-          dispatchUtterance(command);
+
+          // Continuous multi-turn follow-up window: accept follow-up turns naturally without repeating "Jarvis"
+          if (followUpActive) {
+            clearTimeout(wakeHintTimer);
+            clearFollowUpWindow(false);
+            setVoiceStatus('heard', `"${phrase}"`);
+            dispatchUtterance(phrase);
+            return;
+          }
+
+          // Outside follow-up window: wake-word gate stays active so background chatter is never sent
+          if (!isThinking && !isSpeaking) {
+            setVoiceStatus('listening', `Heard "${phrase.slice(0, 42)}" — say "Jarvis …" or click Mic`);
+            clearTimeout(wakeHintTimer);
+            wakeHintTimer = setTimeout(() => {
+              if (!isThinking && !isSpeaking && isListening && !isFollowUpActive()) {
+                setVoiceStatus('listening');
+              }
+            }, 2400);
+          }
           return;
         }
 
@@ -2709,8 +2809,13 @@
 
       const SpeechRecognitionCtor = window.webkitSpeechRecognition || window.SpeechRecognition || null;
 
-      function resetRecognitionInstance() {
-        if (!recognition) return;
+      function resetRecognitionInstance(shouldAbort = true) {
+        clearTimeout(micStartVerifyTimer);
+        micStartVerifyTimer = null;
+        if (!recognition) {
+          isListening = false;
+          return;
+        }
         try {
           recognition.onstart = null;
           recognition.onresult = null;
@@ -2718,10 +2823,27 @@
           recognition.onend = null;
           recognition.onsoundstart = null;
           recognition.onspeechstart = null;
-          recognition.abort();
+          if (shouldAbort) {
+            recognition.abort();
+          }
         } catch (_) {}
         recognition = null;
         isListening = false;
+      }
+
+      function pauseRecognitionForTTS() {
+        clearTimeout(restartTimer);
+        restartTimer = null;
+        clearTimeout(reviveMicTimer);
+        reviveMicTimer = null;
+        clearTimeout(micStartVerifyTimer);
+        micStartVerifyTimer = null;
+        clearTimeout(idleMicRefreshTimer);
+        idleMicRefreshTimer = null;
+        if (recognition || isListening) {
+          resetRecognitionInstance(true);
+          updateListeningButtons();
+        }
       }
 
       function ensureRecognition() {
@@ -2734,6 +2856,9 @@
         rec.lang = speechLang;
 
         rec.onstart = () => {
+          clearTimeout(micStartVerifyTimer);
+          micStartVerifyTimer = null;
+          micStartRetries = 0;
           isListening = true;
           consecutiveSpeechErrors = 0;
           lastSpeechActivityAt = Date.now();
@@ -2880,14 +3005,18 @@
         };
 
         rec.onend = () => {
-          isListening = false;
+          clearTimeout(micStartVerifyTimer);
+          micStartVerifyTimer = null;
+          // Discard the finished instance without calling abort() again so the next start is always fresh
+          resetRecognitionInstance(false);
           updateListeningButtons();
 
-          if (handsFree && !manualStopRequested) {
+          if (handsFree && !manualStopRequested && !isSpeaking) {
             clearTimeout(restartTimer);
-            const delay = consecutiveSpeechErrors > 0 ? Math.min(4000, 900 * consecutiveSpeechErrors) : 300;
+            const delay = consecutiveSpeechErrors > 0 ? Math.min(4000, 900 * consecutiveSpeechErrors) : MIC_RESUME_DELAY_MS;
             restartTimer = setTimeout(() => {
-              if (handsFree && !manualStopRequested) {
+              restartTimer = null;
+              if (handsFree && !manualStopRequested && !isSpeaking && !isThinking) {
                 startRecognition();
               }
             }, delay);
@@ -2904,6 +3033,7 @@
       }
 
       function startRecognition() {
+        if (isSpeaking) return;
         let rec = ensureRecognition();
         if (!rec) {
           setVoiceStatus('idle', 'Speech recognition unavailable in this browser (use Chrome/Edge).');
@@ -2911,19 +3041,47 @@
         }
         manualStopRequested = false;
         clearTimeout(restartTimer);
+        restartTimer = null;
         if (isListening) return;
+
+        // Verification watchdog: if Chrome drops start() silently without firing onstart or onerror,
+        // tear down and recover cleanly instead of leaving the mic dead on Turn 3+.
+        clearTimeout(micStartVerifyTimer);
+        micStartVerifyTimer = setTimeout(() => {
+          micStartVerifyTimer = null;
+          if (isListening || manualStopRequested || isSpeaking || isThinking) return;
+          resetRecognitionInstance(true);
+          updateListeningButtons();
+          if (handsFree && micStartRetries < 4) {
+            micStartRetries += 1;
+            const retryDelay = Math.min(2500, 500 * micStartRetries);
+            setVoiceStatus('listening', 'Reconnecting microphone…');
+            reviveHandsFreeMic(retryDelay);
+          } else if (!handsFree) {
+            setVoiceStatus('idle', 'Microphone did not start — click Mic to try again.');
+          }
+        }, MIC_START_VERIFY_MS);
+
         try {
           rec.start();
         } catch (err) {
-          // Recover cleanly if Chromium left a stale recognition instance after an AudioService restart
-          resetRecognitionInstance();
-          rec = ensureRecognition();
-          if (rec) {
-            try {
-              rec.start();
-            } catch (_) {
-              setVoiceStatus('idle', 'Could not start microphone — click Mic again or press Cmd+R.');
-            }
+          clearTimeout(micStartVerifyTimer);
+          micStartVerifyTimer = null;
+          // Never call abort() and start() synchronously at 0ms — tear down first and wait cleanly.
+          resetRecognitionInstance(true);
+          updateListeningButtons();
+          if (handsFree && !manualStopRequested && micStartRetries < 4) {
+            micStartRetries += 1;
+            reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
+          } else if (!handsFree && !manualStopRequested && micStartRetries < 1) {
+            micStartRetries += 1;
+            clearTimeout(restartTimer);
+            restartTimer = setTimeout(() => {
+              restartTimer = null;
+              if (!manualStopRequested && !isSpeaking) startRecognition();
+            }, 350);
+          } else {
+            setVoiceStatus('idle', 'Could not start microphone — click Mic again or press Cmd+R.');
           }
         }
       }
@@ -2941,28 +3099,42 @@
             return;
           }
           if ((Date.now() - lastSpeechActivityAt) >= 40000) {
-            reviveHandsFreeMic(150);
+            reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
           } else {
             scheduleIdleMicRefresh();
           }
         }, 45000);
       }
 
-      function reviveHandsFreeMic(delayMs = 300) {
+      function reviveHandsFreeMic(delayMs = MIC_RESUME_DELAY_MS) {
         if (!handsFree || manualStopRequested || !SpeechRecognitionCtor) return;
         clearTimeout(reviveMicTimer);
+        clearTimeout(restartTimer);
+        const waitMs = Math.max(150, Number(delayMs) || MIC_RESUME_DELAY_MS);
+        // Tear down any existing instance FIRST, then wait for Chrome's AudioService pipe to close
+        // before calling startRecognition() — eliminates 0ms abort()->start() Error -2 collisions.
+        if (recognition || isListening) {
+          resetRecognitionInstance(true);
+          updateListeningButtons();
+        }
         reviveMicTimer = setTimeout(() => {
+          reviveMicTimer = null;
           if (!handsFree || manualStopRequested || isThinking || isSpeaking) return;
-          resetRecognitionInstance();
           startRecognition();
-        }, delayMs);
+        }, waitMs);
       }
 
       function stopRecognition() {
         manualStopRequested = true;
+        clearFollowUpWindow(false);
         clearTimeout(restartTimer);
+        restartTimer = null;
         clearTimeout(reviveMicTimer);
+        reviveMicTimer = null;
+        clearTimeout(micStartVerifyTimer);
+        micStartVerifyTimer = null;
         clearTimeout(idleMicRefreshTimer);
+        idleMicRefreshTimer = null;
         if (recognition && isListening) {
           try {
             recognition.stop();
@@ -2977,12 +3149,12 @@
       // Automatically revive Hands-Free mic whenever returning from WhatsApp or another app
       window.addEventListener('focus', () => {
         if (handsFree && !manualStopRequested && !isThinking && !isSpeaking) {
-          reviveHandsFreeMic(220);
+          reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
         }
       });
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible' && handsFree && !manualStopRequested && !isThinking && !isSpeaking) {
-          reviveHandsFreeMic(220);
+          reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
         }
       });
 
@@ -3021,12 +3193,17 @@
         if (!SpeechRecognitionCtor) return;
         handsFree = !handsFree;
         clearSpeechBuffer();
+        clearFollowUpWindow(false);
         updateListeningButtons();
         if (handsFree) {
           stopSpeaking(false);
-          resetRecognitionInstance();
-          startRecognition();
+          manualStopRequested = false;
           setVoiceStatus('listening');
+          if (recognition || isListening) {
+            reviveHandsFreeMic(260);
+          } else {
+            startRecognition();
+          }
         } else {
           stopRecognition();
           setVoiceStatus('idle');
@@ -3256,7 +3433,7 @@
         nodeIndexes: [],
         aboutNotes: false,
       });
-      speak('Hello, sir.');
+      speak('Hello, sir.', { openFollowUp: false });
 
       async function runPendingAction(endpoint, busyLabel) {
         clearSpeechBuffer();
@@ -3301,10 +3478,14 @@
             nodeIndexes: [],
             aboutNotes: false,
           });
-          speak(replyLine);
-          if (IS_MUTED || !('speechSynthesis' in window)) {
-            setVoiceStatus(isListening ? 'listening' : 'idle');
-            reviveHandsFreeMic(350);
+          const didSpeak = speak(replyLine, { openFollowUp: res.ok && !data.error });
+          if (!didSpeak) {
+            if (handsFree && res.ok && !data.error) {
+              openFollowUpWindow(FOLLOWUP_WINDOW_MS);
+            } else {
+              setVoiceStatus(isListening ? 'listening' : 'idle');
+            }
+            reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
           }
         } catch (err) {
           isThinking = false;
@@ -3317,9 +3498,10 @@
             nodeIndexes: [],
             aboutNotes: false,
           });
-          speak(failLine);
-          if (IS_MUTED || !('speechSynthesis' in window)) {
+          const didSpeakFail = speak(failLine, { openFollowUp: false });
+          if (!didSpeakFail) {
             setVoiceStatus(isListening ? 'listening' : 'idle');
+            reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
           }
         } finally {
           chatSubmit.disabled = false;
@@ -3418,9 +3600,14 @@
           });
           answerSources.appendChild(chip);
 
-          speak(confirmLine);
-          if (IS_MUTED || !('speechSynthesis' in window)) {
-            setVoiceStatus(isListening ? 'listening' : 'idle');
+          const didSpeak = speak(confirmLine);
+          if (!didSpeak) {
+            if (handsFree) {
+              openFollowUpWindow(FOLLOWUP_WINDOW_MS);
+              reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
+            } else {
+              setVoiceStatus(isListening ? 'listening' : 'idle');
+            }
           }
         } catch (err) {
           isThinking = false;
@@ -3433,9 +3620,10 @@
             nodeIndexes: [],
             aboutNotes: false,
           });
-          speak(failLine);
-          if (IS_MUTED || !('speechSynthesis' in window)) {
+          const didSpeakFail = speak(failLine, { openFollowUp: false });
+          if (!didSpeakFail) {
             setVoiceStatus(isListening ? 'listening' : 'idle');
+            reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
           }
         } finally {
           chatSubmit.disabled = false;
@@ -3448,11 +3636,19 @@
         if (!cleaned) return;
 
         pendingSpeechText = null;
+        clearFollowUpWindow(false);
         if (activeChatAbort) {
           activeChatAbort.abort();
         }
         const controller = new AbortController();
         activeChatAbort = controller;
+        let timedOut = false;
+        const fetchTimeoutId = setTimeout(() => {
+          if (activeChatAbort === controller) {
+            timedOut = true;
+            controller.abort();
+          }
+        }, CHAT_FETCH_TIMEOUT_MS);
 
         stopSpeaking(false);
         isThinking = true;
@@ -3495,6 +3691,7 @@
               aboutNotes: false,
             });
             setVoiceStatus(isListening ? 'listening' : 'idle');
+            if (handsFree) reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
           } else {
             chatInput.value = '';
             const replyText = data.answer || '(No answer returned.)';
@@ -3514,7 +3711,7 @@
               sourcesStatus: data.sources_status || null,
               citations: Array.isArray(data.citations) ? data.citations : [],
             });
-            speak(replyText);
+            const didSpeak = speak(replyText);
             if (Array.isArray(data.active_timers)) {
               updateTimerPolling(data.active_timers);
             }
@@ -3522,18 +3719,25 @@
               const selM = document.getElementById('music-app-select');
               if (selM) selM.value = data.default_music_app;
             }
-            if (IS_MUTED || !('speechSynthesis' in window)) {
-              setVoiceStatus(isListening ? 'listening' : 'idle');
+            if (!didSpeak) {
+              if (handsFree) {
+                openFollowUpWindow(FOLLOWUP_WINDOW_MS);
+                reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
+              } else {
+                setVoiceStatus(isListening ? 'listening' : 'idle');
+              }
             }
           }
         } catch (err) {
-          if (err && err.name === 'AbortError') return;
+          if (err && err.name === 'AbortError' && !timedOut) return;
           if (activeChatAbort === controller) {
             activeChatAbort = null;
             isThinking = false;
           }
           showAnswer({
-            text: `Unable to reach JARVIS server on 127.0.0.1:4700 (${err.message}).`,
+            text: timedOut
+              ? 'JARVIS took too long to respond (40s timeout). Please try asking again, sir.'
+              : `Unable to reach JARVIS server on 127.0.0.1:4700 (${err.message}).`,
             isError: true,
             brain: '',
             model: '',
@@ -3541,7 +3745,9 @@
             aboutNotes: false,
           });
           setVoiceStatus(isListening ? 'listening' : 'idle');
+          if (handsFree) reviveHandsFreeMic(MIC_RESUME_DELAY_MS);
         } finally {
+          clearTimeout(fetchTimeoutId);
           if (!isThinking) {
             chatSubmit.disabled = false;
             chatSubmit.textContent = 'Ask';

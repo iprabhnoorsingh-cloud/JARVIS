@@ -7470,6 +7470,142 @@ class TestDesktopPilotAndUniversalTools(unittest.TestCase):
         )
         self.assertIsNone(rem_parsed)
 
+    def test_multiturn_followup_stability_and_folder_transfer(self) -> None:
+        import desktop_actions as desktop_mod
+        import io
+        import urllib.error
+
+        # 1. Viewer voice lifecycle, 15s follow-up window, watchdogs, and single TTS gate
+        html = (Path(__file__).resolve().parent / "viewer" / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"speechSynthesis\.speak\s*\(", html)), 1)
+        self.assertIn("if (IS_MUTED) return;", html)
+        for token in (
+            "FOLLOWUP_WINDOW_MS",
+            "CHAT_FETCH_TIMEOUT_MS",
+            "MIC_RESUME_DELAY_MS",
+            "MIC_START_VERIFY_MS",
+            "FOLLOWUP_DISMISS_RE",
+            "openFollowUpWindow",
+            "isFollowUpActive",
+            "pauseRecognitionForTTS",
+            "speechMaxCeilingTimer",
+            "micStartVerifyTimer",
+        ):
+            self.assertIn(token, html, f"Missing multi-turn voice safeguard token: {token}")
+
+        # Verify reviveHandsFreeMic separates resetRecognitionInstance() from startRecognition() across setTimeout
+        m_rev = re.search(r"function reviveHandsFreeMic\([^)]*\)\s*\{([\s\S]*?)\n      \}", html)
+        self.assertIsNotNone(m_rev)
+        rev_code = re.sub(r"//.*", "", m_rev.group(1))
+        self.assertLess(rev_code.index("resetRecognitionInstance("), rev_code.index("setTimeout("))
+        self.assertLess(rev_code.index("setTimeout("), rev_code.index("startRecognition("))
+
+        # 2. 4-turn conversational follow-up sequence stays responsive without burning LLM tool-planner calls
+        with server.STATE.lock:
+            server.STATE.history = []
+        seen_conversations: list[list[dict]] = []
+
+        def fake_chat_brain(entry, system_prompt, messages, **kwargs):
+            seen_conversations.append([dict(m) for m in messages])
+            return f"Reply turn {len(seen_conversations)}, sir."
+
+        with mock.patch.object(server, "plan_computer_actions_with_llm", side_effect=AssertionError("Conversational follow-up must not call LLM tool planner")), \
+             mock.patch.object(server, "web_search", return_value=[]) as m_ws, \
+             mock.patch.object(server, "call_brain", side_effect=fake_chat_brain):
+            turns = [
+                "What is quantum computing?",
+                "Why do quantum computers make errors?",
+                "Explain that simpler",
+                "Give me an example of how they play a role in medicine",
+            ]
+            for idx, q in enumerate(turns, start=1):
+                st, r = self._req("POST", "/chat", {"question": q})
+                self.assertEqual(st, 200, f"Turn {idx} failed: {r}")
+                self.assertIn(f"Reply turn {idx}", r["answer"])
+            # Turns 3 and 4 are context-dependent follow-ups so web_search should not run on them
+            self.assertLessEqual(m_ws.call_count, 2)
+        self.assertEqual(len(seen_conversations), 4)
+        # Turn 4 sees prior 3 user/assistant pairs + Turn 4 user message = 7 messages
+        self.assertEqual(len(seen_conversations[3]), 7)
+
+        # 3. Gemini call_brain() coalesces consecutive same-role turns and retries once on transient HTTP 429
+        captured_payloads: list[dict] = []
+
+        class _FakeResp:
+            def __init__(self, body: dict):
+                self._raw = json.dumps(body).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        call_n = {"count": 0}
+
+        def fake_urlopen(req, timeout=60):
+            call_n["count"] += 1
+            captured_payloads.append(json.loads(req.data.decode("utf-8")))
+            if call_n["count"] == 1:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    429,
+                    "Too Many Requests",
+                    hdrs=None,
+                    fp=io.BytesIO(b'{"error":{"code":429,"message":"Rate limit"}}'),
+                )
+            return _FakeResp({"outputs": [{"type": "text", "text": "Recovered cleanly on retry, sir."}]})
+
+        gm_entry = {
+            "provider": "gemini",
+            "model": "gemini-3.5-flash-lite",
+            "api_key": "AIzaFakeTestKey123",
+            "api_version": "v1",
+        }
+        messy_msgs = [
+            {"role": "assistant", "content": "Stray leading model message"},
+            {"role": "user", "content": "First question"},
+            {"role": "user", "content": "Follow-up immediately"},
+            {"role": "assistant", "content": "First reply"},
+            {"role": "user", "content": "Third turn question"},
+        ]
+        with mock.patch.object(server.urllib.request, "urlopen", side_effect=fake_urlopen), \
+             mock.patch.object(server.time, "sleep") as m_sleep:
+            ans = server.call_brain(gm_entry, "You are JARVIS.", messy_msgs, _allow_fallback=False)
+        self.assertEqual(ans, "Recovered cleanly on retry, sir.")
+        self.assertEqual(call_n["count"], 2)
+        m_sleep.assert_called_once()
+        # Verify strict alternating step_inputs starting with user_input
+        steps = captured_payloads[0]["input"]
+        self.assertEqual([s["type"] for s in steps], ["user_input", "model_output", "user_input"])
+        self.assertIn("First question", steps[0]["content"][0]["text"])
+        self.assertIn("Follow-up immediately", steps[0]["content"][0]["text"])
+        # Transient 429 retry keeps clean system_instruction without STRICT FORMAT RETRY pollution
+        self.assertNotIn("STRICT FORMAT RETRY", captured_payloads[1]["system_instruction"])
+
+        # 4. Bonus folder "transfer" compound move + STT "file call ..." search + non-hijack safety
+        parsed_tr = desktop_mod.detect_mac_files_and_lazy_intent(
+            "Create a new folder called God of War and transfer GoW.exe in that folder"
+        )
+        self.assertEqual(
+            parsed_tr,
+            {"tool": "create_folder_and_move", "name": "God of War", "location": "Desktop", "source": "GoW.exe"},
+        )
+        parsed_stt = desktop_mod.detect_mac_files_and_lazy_intent(
+            "can you find a file call God of War in my computer"
+        )
+        self.assertEqual(
+            parsed_stt,
+            {"tool": "search_files", "query": "God of War", "folder": "", "file_type": ""},
+        )
+        # Safety checks: preserve literal "call logs" when no file/folder prefix precedes "call", and ignore bank money transfers
+        parsed_logs = desktop_mod.detect_mac_files_and_lazy_intent("find call logs on my desktop")
+        self.assertEqual(parsed_logs, {"tool": "search_files", "query": "call logs", "folder": "desktop", "file_type": ""})
+        self.assertIsNone(desktop_mod.detect_mac_files_and_lazy_intent("transfer money to Rahul"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

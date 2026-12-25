@@ -10352,6 +10352,8 @@ def call_brain(
         max_out = max(int(entry.get("max_output_tokens", entry.get("max_tokens", 1200))), 256)
 
         # Build current Interactions v1 stateless multi-turn input steps
+        # Strictly coalesce any consecutive same-role turns and ensure we begin on user_input
+        # so multi-turn Gemini follow-ups never trip alternation validation.
         step_inputs: list[dict[str, Any]] = []
         for msg in effective_messages:
             role = str(msg.get("role") or "user").strip().lower()
@@ -10359,7 +10361,13 @@ def call_brain(
             if not txt:
                 continue
             step_type = "model_output" if role in ("assistant", "model") else "user_input"
-            step_inputs.append({"type": step_type, "content": [{"type": "text", "text": txt}]})
+            if step_inputs and step_inputs[-1]["type"] == step_type:
+                prev_txt = str(step_inputs[-1]["content"][0].get("text") or "")
+                step_inputs[-1]["content"][0]["text"] = f"{prev_txt}\n\n{txt}"
+            else:
+                step_inputs.append({"type": step_type, "content": [{"type": "text", "text": txt}]})
+        while len(step_inputs) > 1 and step_inputs[0]["type"] == "model_output":
+            step_inputs.pop(0)
         if not step_inputs:
             step_inputs = [{"type": "user_input", "content": [{"type": "text", "text": "Hello"}]}]
 
@@ -10381,9 +10389,10 @@ def call_brain(
         }
 
         last_gm_err: BrainUpstreamError | None = None
+        empty_retry = False
         for attempt in range(2):
             cur_payload = dict(payload_gm)
-            if attempt > 0:
+            if empty_retry:
                 cur_gen = dict(gen_cfg)
                 cur_gen["max_output_tokens"] = max(max_out * 2, 2000)
                 cur_payload["generation_config"] = cur_gen
@@ -10408,6 +10417,9 @@ def call_brain(
                         f"Gemini API rejected the API key (HTTP {exc.code}). Verify your Google AI Studio key in config.json."
                     ) from exc
                 last_gm_err = BrainUpstreamError(f"Gemini API error (HTTP {exc.code}): {detail}")
+                if attempt == 0 and exc.code in (429, 500, 502, 503, 504):
+                    time.sleep(1.0)
+                    continue
                 break
             except urllib.error.URLError as exc:
                 last_gm_err = BrainUpstreamError(f"Could not reach Gemini API: {exc.reason}")
@@ -10419,6 +10431,7 @@ def call_brain(
             answer = _extract_gemini_interaction_text(body)
             if answer:
                 return answer
+            empty_retry = True
 
         # Automatic fallback to local Mac Ollama if offline or rate-limited (429)
         fallback_name = str(entry.get("fallback_brain") or "").strip()
@@ -13381,8 +13394,24 @@ class JarvisHandler(BaseHTTPRequestHandler):
                     _has_local_mac_hint = bool(
                         re.search(
                             r"\b(?:folder|directory|desktop|downloads?|documents?|finder|file|files|pdf|pdfs|"
-                            r"apple\s+note|window|brightness|clipboard|wi-?fi|my\s+mac)\b",
+                            r"apple\s+note|window|brightness|clipboard|wi-?fi|my\s+mac|"
+                            r"(?:my|this|current)\s+(?:laptop|computer|screen|battery|cpu|ram|memory|storage|disk|ip|volume|apps?|timers?|music)|"
+                            r"on\s+my\s+screen)\b",
                             question,
+                            re.IGNORECASE,
+                        )
+                    )
+                    _is_conversational_explanatory = bool(
+                        re.match(
+                            r"^(?:why\b|how\s+(?:do|does|did|can|could|would|should|is|are|was|were|to)\b|"
+                            r"what(?:'s|\s+is|\s+are|\s+was|\s+were|\s+do|\s+does|\s+did|\s+makes?|\s+happens?|\s+about|\s+else|\s+if)\b|"
+                            r"who\b|when\s+(?:was|did|is|are|were)\b|where\s+(?:is|are|was|were|do|does|did)\b|"
+                            r"explain\b|elaborate\b|define\b|compare\b|"
+                            r"tell\s+me\s+(?:more|about|why|how|what)\b|"
+                            r"give\s+me\s+(?:an?\s+example|more|ideas|tips|a\s+breakdown|a\s+summary)\b|"
+                            r"(?:can|could)\s+you\s+(?:explain|elaborate|give\s+me\s+an?\s+example|tell\s+me\s+(?:more|about|why|how))\b|"
+                            r"(?:so|and)\s+(?:why|how|what|basically)\b)",
+                            question.strip(),
                             re.IGNORECASE,
                         )
                     )
@@ -13390,6 +13419,7 @@ class JarvisHandler(BaseHTTPRequestHandler):
                         _looks_multistep_desktop
                         or (
                             bool(desktop_mod.COMPUTER_ACTION_HINT_RE.search(question))
+                            and (_has_local_mac_hint or not _is_conversational_explanatory)
                             and not PRIVATE_PERSONAL_RE.search(question)
                             and not META_IDENTITY_RE.search(question)
                             and not matches_note_title_or_topic(notes, question)
@@ -13510,8 +13540,23 @@ class JarvisHandler(BaseHTTPRequestHandler):
                                     web_mode = "web · google"
                                     web_sources = _format_web_sources(web_results)
                             else:
+                                _is_context_followup = bool(
+                                    history_snapshot
+                                    and re.match(
+                                        r"^(?:why(?:\s+(?:is|are|does|do|did|would|so|that))?|how\s+(?:so|come|does\s+that|does\s+it|do\s+you)|"
+                                        r"tell\s+me\s+more|elaborate|go\s+on|continue|and\s+then(?:\s+what)?|"
+                                        r"what\s+do\s+you\s+mean|explain(?:\s+(?:that|it|this|more|further|simpler|simply|like\s+i'?m\s+\d+))?|"
+                                        r"simplify(?:\s+(?:that|it|this))?|break\s+(?:that|it)\s+down|"
+                                        r"give\s+me\s+(?:an?\s+example|more\s+details?|another\s+example)|"
+                                        r"(?:can|could)\s+you\s+(?:explain|elaborate|simplify|give\s+me\s+an?\s+example|repeat|say\s+that\s+again))\b",
+                                        question.strip(),
+                                        re.IGNORECASE,
+                                    )
+                                )
                                 should_search_web = not (
-                                    META_IDENTITY_RE.search(question) or SKIP_WEB_SEARCH_RE.search(question)
+                                    META_IDENTITY_RE.search(question)
+                                    or SKIP_WEB_SEARCH_RE.search(question)
+                                    or _is_context_followup
                                 )
                             if should_search_web:
                                 clean_web_q = normalize_voice_search_query(

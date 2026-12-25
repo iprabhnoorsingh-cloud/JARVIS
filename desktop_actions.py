@@ -2660,10 +2660,10 @@ def _parse_create_folder_clause(rest_raw: str, default_location: str = "Desktop"
 
 
 def _strip_compound_move_tail(mv_rest_raw: str) -> str:
-    """Extract the source item phrase from '... and add <src> in this/into it/inside'."""
+    """Extract the source item phrase from '... and add <src> in this/into it/inside/in that folder'."""
     s = str(mv_rest_raw or "").strip(" .!?\"'")
     s = re.sub(
-        r"\s+(?:(?:to|into|inside|in)\s+(?:it|this|that(?:\s+(?:new\s+)?folder)?|there|here)|inside|in\s+there|in\s+here)(?:\s+too)?\s*$",
+        r"\s+(?:(?:to|into|inside|in)\s+(?:it|this(?:\s+(?:new\s+)?(?:folder|directory))?|that(?:\s+(?:new\s+)?(?:folder|directory))?|the\s+new\s+(?:folder|directory)|there|here)|inside|in\s+there|in\s+here)(?:\s+too)?\s*$",
         "",
         s,
         flags=re.IGNORECASE,
@@ -2797,7 +2797,7 @@ def detect_mac_files_and_lazy_intent(
             if picked:
                 return {"tool": "copy_to_clipboard", "text": picked["path"]}
         m_move_it = re.match(
-            r"^(?:move|add|put|place|shift|store|drop)\s+"
+            r"^(?:move|transfer|add|put|place|shift|store|drop)\s+"
             r"(?P<ref>it|that|this|that\s+(?:file|folder|directory|pdf|document|item)|the\s+(?:file|folder)|"
             r"the\s+(?:first|second|third|fourth|fifth|last)(?:\s+(?:one|file|folder|pdf|item))?|(?:#|number\s+)\d+)\s+"
             r"(?:to|into|inside|in)\s+(?:my\s+|the\s+|this\s+)?"
@@ -2823,12 +2823,12 @@ def detect_mac_files_and_lazy_intent(
             if picked and not picked.get("is_dir"):
                 return {"tool": "summarize_file", "query": picked["path"], "question": raw}
 
-    # 2A. Compound Create Folder + Move/Add Item ("make a new folder called GOW and add that file in this", "put it in a new folder called GOW")
+    # 2A. Compound Create Folder + Move/Add/Transfer Item ("make a new folder called GOW and add/transfer that file in this/that folder")
     m_mk_and_mv = re.match(
         r"^(?:(?:in|on|inside|under)\s+(?:my\s+|the\s+|this\s+)?(?P<loc_pre>desktop|downloads?|documents?|movies|pictures|music|same\s+(?:folder|directory|place)|[A-Za-z0-9_\- ]+?\s+folder)\s*,?\s*)?"
         r"(?:create|make|add|new)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)\s+(?P<mk_rest>.+?)"
         r"(?:\s*,?\s*(?:and|then)\s+|\s*,\s*)"
-        r"(?:add|put|move|place|shift|store|drop|keep)\s+(?P<mv_rest>.+?)\s*[.!?]*$",
+        r"(?:add|put|move|transfer|place|shift|store|drop|keep)\s+(?P<mv_rest>.+?)\s*[.!?]*$",
         cleaned,
         re.IGNORECASE,
     )
@@ -2847,7 +2847,7 @@ def detect_mac_files_and_lazy_intent(
             }
 
     m_mv_to_new = re.match(
-        r"^(?:add|put|move|place|shift|store|drop)\s+(?P<src>.+?)\s+(?:to|into|inside|in)\s+"
+        r"^(?:add|put|move|transfer|place|shift|store|drop)\s+(?P<src>.+?)\s+(?:to|into|inside|in)\s+"
         r"(?:a\s+)?new\s+(?:folder|directory)\s+(?P<mk_rest>.+?)\s*[.!?]*$",
         cleaned,
         re.IGNORECASE,
@@ -2959,13 +2959,13 @@ def detect_mac_files_and_lazy_intent(
     ):
         return {"tool": "open_file", "query": m_open_ext.group("q").strip(" .!?\"'")}
 
-    # 7. Move file/folder ("move Term 2 Math to COLLEGE folder", "move my latest download to Desktop")
+    # 7. Move / Transfer file/folder ("move Term 2 Math to COLLEGE folder", "transfer GoW.exe to God of War")
     m_mv = re.match(
-        r"^move\s+(?:the\s+|my\s+)?(?:(?:file|folder|pdf)\s+(?:called\s+|named\s+)?)?(?P<src>.+?)\s+(?:to|into|inside)\s+(?:my\s+|the\s+)?(?P<dst>.+?)\s*[.!?]*$",
+        r"^(?:move|transfer)\s+(?:the\s+|my\s+)?(?:(?:file|folder|pdf)\s+(?:called\s+|named\s+)?)?(?P<src>.+?)\s+(?:to|into|inside|in)\s+(?:my\s+|the\s+)?(?P<dst>.+?)\s*[.!?]*$",
         cleaned,
         re.IGNORECASE,
     )
-    if m_mv and not re.search(r"\b(?:left\s+half|right\s+half|center|screen|window)\b", low):
+    if m_mv and not re.search(r"\b(?:left\s+half|right\s+half|center|screen|window|money|funds|rupees|dollars|bank|upi|payment)\b", low):
         src_q = m_mv.group("src").strip(" .!?\"'")
         dst_q = m_mv.group("dst").strip(" .!?\"'")
         if re.search(r"\b(?:latest|last|newest|most\s+recent)\s+(?:file\s+i\s+)?download", src_q, re.IGNORECASE):
@@ -3104,10 +3104,14 @@ def detect_mac_files_and_lazy_intent(
                 )
             )
             if has_file_signal:
+                raw_q_part = m_srch.group("q")
+                if m_srch.group("ftype"):
+                    # Handle STT dropping '-ed' in "find a file call God of War"
+                    raw_q_part = re.sub(r"^call\s+", "", raw_q_part.strip(), flags=re.IGNORECASE)
                 q_val, loc_val, ft_val = _normalize_search_loc_and_type(
                     loc_raw,
                     m_srch.group("ftype") or "",
-                    m_srch.group("q"),
+                    raw_q_part,
                 )
                 if q_val or ft_val:
                     return {"tool": "search_files", "query": q_val, "folder": loc_val, "file_type": ft_val}
