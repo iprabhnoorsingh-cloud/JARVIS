@@ -7739,6 +7739,131 @@ class TestDesktopPilotAndUniversalTools(unittest.TestCase):
                 self.assertIn("found no", r3["answer"].lower())
                 self.assertFalse((desktop / "ShouldNotCreate").exists())
 
+    def test_email_complete_message_followup_and_ondemand_applescript_body(self) -> None:
+        import shutil
+        # 1. Verify all three Apple Mail scripts compile cleanly on macOS
+        if sys.platform == "darwin" and shutil.which("osacompile"):
+            for name, src in (
+                ("MAIL_RECENT_APPLESCRIPT", server.MAIL_RECENT_APPLESCRIPT),
+                ("MAIL_SEARCH_APPLESCRIPT", server.MAIL_SEARCH_APPLESCRIPT),
+                ("MAIL_BODY_APPLESCRIPT", server.MAIL_BODY_APPLESCRIPT),
+            ):
+                with tempfile.NamedTemporaryFile(suffix=".scpt", delete=True) as tmp:
+                    proc = subprocess.run(
+                        ["osacompile", "-o", tmp.name, "-"],
+                        input=src,
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc.returncode, 0, f"{name} failed osacompile: {proc.stderr}")
+
+        # 2. Natural follow-up read phrasings (including exact user transcript)
+        read_cases = [
+            ("read the complete message of Siddharth", "Siddharth"),
+            ("read the complete mail of Siddharth", "Siddharth"),
+            ("read Siddharth's email", "Siddharth"),
+            ("read Siddharth's complete message", "Siddharth"),
+            ("read the full email from Mark Kashef", "Mark Kashef"),
+            ("what did Siddharth say in his email", "Siddharth"),
+            ("what did Siddharth's message say", "Siddharth"),
+            ("read the complete message", "__last__"),
+        ]
+        for q, expected in read_cases:
+            with self.subTest(read_q=q):
+                self.assertEqual(server.detect_email_read_followup_intent(q), expected)
+
+        # Non-hijack guards: WhatsApp, SMS/text message, compose, and plural briefings must return None
+        for non_read in (
+            "read the WhatsApp message of Siddharth",
+            "read the text message from Mom",
+            "send an email to Siddharth",
+            "check my recent emails",
+        ):
+            with self.subTest(non_read=non_read):
+                self.assertIsNone(server.detect_email_read_followup_intent(non_read))
+
+        # 3. _parse_recent_emails_output handles both legacy 5-field rows and <<<JARVIS_MID>>> mail_id rows
+        raw_out = (
+            f"Success Story{server.MAIL_FLD_DELIM}Siddharth Rajsekar <team@ilhub.com>{server.MAIL_FLD_DELIM}"
+            f"2026-12-25 10:00:00{server.MAIL_FLD_DELIM}false{server.MAIL_FLD_DELIM}{server.MAIL_ID_DELIM}98765"
+            f"{server.MAIL_MSG_DELIM}"
+            f"Legacy Mail{server.MAIL_FLD_DELIM}Mark Kashef <mark@example.com>{server.MAIL_FLD_DELIM}"
+            f"2026-12-25 09:00:00{server.MAIL_FLD_DELIM}true{server.MAIL_FLD_DELIM}Short legacy body"
+        )
+        parsed = server._parse_recent_emails_output(raw_out)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["mail_id"], "98765")
+        self.assertEqual(parsed[0]["content"], "")
+        self.assertNotIn("mail_id", parsed[1])
+        self.assertEqual(parsed[1]["content"], "Short legacy body")
+
+        # 4. On-demand AppleScript hydration for empty bulk-sender cached body ("read the complete message of Siddharth")
+        full_siddharth_body = (
+            "Hello community! Here is the complete success story from our December cohort "
+            "showing how members built profitable digital academies step by step."
+        )
+        with server.STATE.lock:
+            server.STATE["recent_emails"] = [
+                {
+                    "subject": "How One Student Hit 10L/Month",
+                    "sender": "Siddharth Rajsekar <team@ilhub.com>",
+                    "date_received": "2026-12-25 10:00:00",
+                    "is_read": False,
+                    "content": "",
+                    "mail_id": "98765",
+                }
+            ]
+        captured_sys: dict[str, str] = {}
+
+        def fake_reader_brain(entry, system_prompt, messages, **kwargs):
+            captured_sys["system"] = system_prompt
+            return "Siddharth Rajsekar's email explains how one student built a digital academy step by step, sir."
+
+        with mock.patch.object(server.platform_bridge, "is_macos", return_value=True), \
+             mock.patch.object(server, "fetch_single_email_body_applescript", return_value=full_siddharth_body) as m_body, \
+             mock.patch.object(server, "call_brain", side_effect=fake_reader_brain):
+            st, r = self._req("POST", "/chat", {"question": "read the complete message of Siddharth"})
+        self.assertEqual(st, 200)
+        self.assertEqual(r["mode"], "mail · briefing")
+        m_body.assert_called_once()
+        self.assertEqual(m_body.call_args.kwargs.get("mail_id"), "98765")
+        self.assertIn("December cohort", captured_sys["system"])
+        self.assertNotIn("Live inbox data was not loaded", r["answer"])
+
+        # 5. Empty-cache fallback for explicit named email ("read the complete mail of Siddharth") searches live!
+        with server.STATE.lock:
+            server.STATE["recent_emails"] = []
+        live_search_res = {
+            "ok": True,
+            "inbox_empty": False,
+            "search_term": "Siddharth",
+            "emails": [
+                {
+                    "subject": "How One Student Hit 10L/Month",
+                    "sender": "Siddharth Rajsekar <team@ilhub.com>",
+                    "date_received": "2026-12-25 10:00:00",
+                    "is_read": False,
+                    "content": "A" * 1000,
+                    "mail_id": "98765",
+                }
+            ],
+            "source": "applescript",
+            "error": "",
+        }
+        with mock.patch.object(server.platform_bridge, "is_macos", return_value=True), \
+             mock.patch.object(server, "search_emails", return_value=live_search_res) as m_srch, \
+             mock.patch.object(server, "fetch_single_email_body_applescript", return_value=full_siddharth_body + ("!" * 1100)) as m_body2, \
+             mock.patch.object(server, "call_brain", side_effect=fake_reader_brain):
+            st2, r2 = self._req("POST", "/chat", {"question": "read the complete mail of Siddharth"})
+        self.assertEqual(st2, 200)
+        self.assertEqual(r2["mode"], "mail · briefing")
+        m_srch.assert_called_once_with("Siddharth", max_scan=250, max_matches=5)
+        # Truncated 1000-char body re-hydrated when user asked for "complete" mail!
+        m_body2.assert_called_once()
+        with server.STATE.lock:
+            self.assertEqual(len(server.STATE["recent_emails"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -3697,6 +3697,7 @@ def detect_email_intent(
 # =============================================================================
 MAIL_MSG_DELIM = "<<<JARVIS_MSG>>>"
 MAIL_FLD_DELIM = "<<<JARVIS_FLD>>>"
+MAIL_ID_DELIM = "<<<JARVIS_MID>>>"
 MAIL_VAR_DELIM = "<<<JARVIS_VAR>>>"
 MAIL_TOK_DELIM = "<<<JARVIS_TOK>>>"
 MAIL_EMPTY_SENTINEL = "<<<JARVIS_EMPTY_INBOX>>>"
@@ -3751,6 +3752,7 @@ on run argv
 
   set msgDelim to "<<<JARVIS_MSG>>>"
   set fldDelim to "<<<JARVIS_FLD>>>"
+  set midDelim to "<<<JARVIS_MID>>>"
   set cutoffDate to (current date) - (hoursWindow * 3600)
 
   tell application "Mail"
@@ -3807,7 +3809,13 @@ on run argv
               set bodyText to ""
             end try
           end if
-          set end of outRecords to (subjText & fldDelim & sndrText & fldDelim & dateText & fldDelim & readText & fldDelim & bodyText)
+          set idText to ""
+          try
+            set idText to (id of mm as text)
+          on error
+            set idText to ""
+          end try
+          set end of outRecords to (subjText & fldDelim & sndrText & fldDelim & dateText & fldDelim & readText & fldDelim & bodyText & midDelim & idText)
         else
           set olderStreak to olderStreak + 1
           if olderStreak >= 5 then exit repeat
@@ -3904,6 +3912,7 @@ on run argv
 
   set msgDelim to "<<<JARVIS_MSG>>>"
   set fldDelim to "<<<JARVIS_FLD>>>"
+  set midDelim to "<<<JARVIS_MID>>>"
   set varDelim to "<<<JARVIS_VAR>>>"
   set tokDelim to "<<<JARVIS_TOK>>>"
 
@@ -4078,7 +4087,13 @@ on run argv
         on error
           set bodyText to ""
         end try
-        set end of outRecords to (subjText & fldDelim & sndrText & fldDelim & dateText & fldDelim & readText & fldDelim & bodyText)
+        set idText to ""
+        try
+          set idText to (id of mm as text)
+        on error
+          set idText to ""
+        end try
+        set end of outRecords to (subjText & fldDelim & sndrText & fldDelim & dateText & fldDelim & readText & fldDelim & bodyText & midDelim & idText)
       on error
         -- Skip unreadable match safely
       end try
@@ -4088,6 +4103,97 @@ on run argv
     set joinedText to outRecords as text
     set AppleScript's text item delimiters to ""
     return joinedText
+  end tell
+end run
+""".strip()
+
+MAIL_BODY_APPLESCRIPT = r"""
+on run argv
+  set targetIdStr to ""
+  set targetSubj to ""
+  set targetSndr to ""
+  set maxChars to 6000
+  if (count of argv) >= 1 then set targetIdStr to (item 1 of argv) as text
+  if (count of argv) >= 2 then set targetSubj to (item 2 of argv) as text
+  if (count of argv) >= 3 then set targetSndr to (item 3 of argv) as text
+  if (count of argv) >= 4 then
+    try
+      set maxChars to (item 4 of argv) as integer
+    end try
+  end if
+  if maxChars < 500 then set maxChars to 500
+  if maxChars > 12000 then set maxChars to 12000
+
+  tell application "Mail"
+    set foundMsg to missing value
+
+    -- Pass 1: Instant lookup by native Apple Mail message id when available
+    if targetIdStr is not "" then
+      try
+        set targetIdNum to targetIdStr as integer
+        set idHits to (messages of inbox whose id is targetIdNum)
+        if (count of idHits) > 0 then
+          set foundMsg to item 1 of idHits
+        end if
+      end try
+    end if
+
+    -- Pass 2: Native Mail index lookup by subject (narrowing by sender if given)
+    if foundMsg is missing value and targetSubj is not "" then
+      ignoring case
+        try
+          set subjHits to (messages of inbox whose subject contains targetSubj)
+          set hitLimit to count of subjHits
+          if hitLimit > 20 then set hitLimit to 20
+          repeat with i from 1 to hitLimit
+            set cand to item i of subjHits
+            if targetSndr is "" then
+              set foundMsg to cand
+              exit repeat
+            else
+              set candSndr to ""
+              try
+                set candSndr to (sender of cand as text)
+              end try
+              if candSndr contains targetSndr or targetSndr contains candSndr then
+                set foundMsg to cand
+                exit repeat
+              end if
+            end if
+          end repeat
+          if foundMsg is missing value and hitLimit > 0 then
+            set foundMsg to item 1 of subjHits
+          end if
+        end try
+      end ignoring
+    end if
+
+    -- Pass 3: Fallback lookup by sender
+    if foundMsg is missing value and targetSndr is not "" then
+      ignoring case
+        try
+          set sndrHits to (messages of inbox whose sender contains targetSndr)
+          if (count of sndrHits) > 0 then
+            set foundMsg to item 1 of sndrHits
+          end if
+        end try
+      end ignoring
+    end if
+
+    if foundMsg is missing value then
+      return ""
+    end if
+
+    set rawBody to ""
+    try
+      set rawBody to (content of foundMsg as text)
+    on error
+      set rawBody to ""
+    end try
+    if (length of rawBody) > maxChars then
+      return text 1 thru maxChars of rawBody
+    end if
+    return rawBody
   end tell
 end run
 """.strip()
@@ -4199,33 +4305,47 @@ _EMAIL_BRIEFING_PATTERNS = [
 ]
 
 _EMAIL_READ_FOLLOWUP_PATTERNS = [
-    # "read the mail from Unstop" / "read the email about hackathon"
+    # 0: "read the mail from Unstop" / "read the complete message of Siddharth" / "read the full email about hackathon"
     re.compile(
-        r"^(?:read(?:\s+out|\s+me)?|open|show(?:\s+me)?|tell\s+me\s+more\s+about|give\s+me\s+(?:the\s+)?(?:full\s+)?details\s+(?:of|on|about))\s+"
-        r"(?:the\s+|that\s+|this\s+)?(?:e-?mail|mail)\s+(?:from|about|regarding|by|titled|with\s+subject)\s+(.+?)"
+        r"^(?:read(?:\s+out|\s+me)?|open|show(?:\s+me)?|tell\s+me\s+more\s+about|"
+        r"give\s+me\s+(?:the\s+)?(?:(?:full|complete|entire)\s+)?(?:details|text|content|body)\s+(?:of|on|about))\s+"
+        r"(?:the\s+|that\s+|this\s+|my\s+)?(?:(?:complete|full|entire|whole|actual|exact|original)\s+)?"
+        r"(?:e-?mail|mail|message)\s+(?:from|of|by|about|regarding|titled|with\s+subject)\s+(.+?)"
         r"(?:\s+(?:fully|in\s+full|completely|to\s+me|please))?$",
         re.IGNORECASE,
     ),
-    # "read the hackathon mail" / "read the first email" / "tell me more about that email"
+    # 1: "read the hackathon mail" / "read Siddharth's complete email" / "read the first message" / "read the full email"
     re.compile(
-        r"^(?:read(?:\s+out|\s+me)?|open|show(?:\s+me)?|tell\s+me\s+more\s+about|give\s+me\s+(?:the\s+)?(?:full\s+)?details\s+(?:of|on|about))\s+"
-        r"(?:the\s+|my\s+)?(.+?)\s+(?:e-?mail|mail)(?:\s+(?:fully|in\s+full|completely|to\s+me|please))?$",
+        r"^(?:read(?:\s+out|\s+me)?|open|show(?:\s+me)?|tell\s+me\s+more\s+about|"
+        r"give\s+me\s+(?:the\s+)?(?:(?:full|complete|entire)\s+)?(?:details|text|content|body)\s+(?:of|on|about))\s+"
+        r"(?:the\s+|my\s+)?(?:(?:complete|full|entire|whole|actual|exact|original)\s+)?(.+?)\s+"
+        r"(?:(?:complete|full|entire|whole|actual|exact|original)\s+)?(?:e-?mail|mail|message)"
+        r"(?:\s+(?:fully|in\s+full|completely|to\s+me|please))?$",
         re.IGNORECASE,
     ),
-    # "what does the hackathon email say" / "what did the mail from Unstop say"
+    # 2: "what does the hackathon email say" / "what did the complete message from Siddharth say"
     re.compile(
-        r"^what\s+(?:does|did)\s+(?:the\s+|that\s+|this\s+)?(?:(.+?)\s+)?(?:e-?mail|mail)"
-        r"(?:\s+(?:from|about|regarding)\s+(.+?))?\s+say\b.*$",
+        r"^what\s+(?:does|did)\s+(?:the\s+|that\s+|this\s+)?(?:(?:complete|full|entire|whole)\s+)?"
+        r"(?:(.+?)\s+)?(?:e-?mail|mail|message)"
+        r"(?:\s+(?:from|of|by|about|regarding)\s+(.+?))?\s+say\b.*$",
         re.IGNORECASE,
     ),
-    # "read that email" / "read this mail"
+    # 3: "what did Siddharth say in his email/message"
     re.compile(
-        r"^(?:read(?:\s+out|\s+me)?|open|tell\s+me\s+more\s+about)\s+(that|this)\s+(?:e-?mail|mail)(?:\s+(?:fully|in\s+full|to\s+me|please))?$",
+        r"^what\s+(?:does|did)\s+(.+?)\s+say\s+in\s+(?:his|her|their|the|that|this)\s+(?:e-?mail|mail|message)\b.*$",
         re.IGNORECASE,
     ),
-    # "read it" / "read it out" / "read it in full" / "open it" / "tell me more about it" (only used when cache is non-empty)
+    # 4: "read that email" / "read this complete message"
     re.compile(
-        r"^(?:read(?:\s+out)?|open|show\s+me|tell\s+me\s+more\s+about)\s+(it|that(?:\s+one)?)(?:\s+(?:out|fully|in\s+full|completely|to\s+me|please))?$",
+        r"^(?:read(?:\s+out|\s+me)?|open|tell\s+me\s+more\s+about)\s+(that|this)\s+"
+        r"(?:(?:complete|full|entire|whole)\s+)?(?:e-?mail|mail|message)"
+        r"(?:\s+(?:fully|in\s+full|completely|to\s+me|please))?$",
+        re.IGNORECASE,
+    ),
+    # 5: "read it" / "read it out" / "read it in full" / "open it" / "tell me more about it" (only used when cache is non-empty)
+    re.compile(
+        r"^(?:read(?:\s+out)?|open|show\s+me|tell\s+me\s+more\s+about)\s+(it|that(?:\s+one)?)"
+        r"(?:\s+(?:out|fully|in\s+full|completely|to\s+me|please))?$",
         re.IGNORECASE,
     ),
 ]
@@ -4323,11 +4443,19 @@ def _extract_briefing_hours(text: str, default_hours: int = 24) -> int:
     return default_hours
 
 
+def _clean_followup_selector(raw: str) -> str:
+    s = str(raw or "").strip(" \t.,;:!?\"'")
+    s = re.sub(r"['’]s\b", "", s)
+    s = re.sub(r"^(?:the|my|that|this)\s+", "", s, flags=re.IGNORECASE).strip()
+    return s.strip(" \t.,;:!?\"'")
+
+
 def detect_email_read_followup_intent(question: str) -> str | None:
     """
     Detect follow-up requests to read a specific cached email in full
-    (e.g., 'read it', 'read the hackathon mail', 'read the first email', 'read the email from Code Astra',
-    'tell me more about that email'). Never intercepts 'did I receive...' or 'check my email if...'.
+    (e.g., 'read it', 'read the complete message of Siddharth', 'read the complete mail of Siddharth',
+    'read Siddharth's email', 'read the hackathon mail', 'read the first email', 'read the email from Code Astra',
+    'tell me more about that email'). Never intercepts 'did I receive...', 'check my email if...', or WhatsApp/SMS.
     Returns selector string or None.
     """
     cleaned = _normalize_mail_stt_homophones(_strip_briefing_lead_ins(question))
@@ -4337,37 +4465,47 @@ def detect_email_read_followup_intent(question: str) -> str | None:
         return None
     if _EMAIL_SEARCH_GUARD_RE.search(cleaned):
         return None
-    if re.search(r"\b(?:whatsapp|whats\s+app)\b", cleaned, re.IGNORECASE):
+    if re.search(r"\b(?:whatsapp|whats\s+app|text\s+message|sms|imessage|slack|discord|teams)\b", cleaned, re.IGNORECASE):
         return None
     # Plural "read my recent emails" / "show me my important mails" belongs to email_briefing, not single-mail read
     if _EMAIL_FOLLOWUP_PLURAL_GUARD_RE.search(cleaned):
         return None
+
+    _full_only_words = {"complete", "full", "entire", "whole", "actual", "exact", "original", "that", "this"}
 
     for idx, pat in enumerate(_EMAIL_READ_FOLLOWUP_PATTERNS):
         m = pat.match(cleaned)
         if not m:
             continue
         if idx == 0:
-            selector = (m.group(1) or "").strip(" \t.,;:!?\"'")
+            selector = _clean_followup_selector(m.group(1) or "")
             if not selector or _BRIEFING_TIME_WINDOW_ONLY_RE.match(selector):
                 continue
             return selector
         elif idx == 1:
-            selector = (m.group(1) or "").strip(" \t.,;:!?\"'")
-            sel_low = selector.lower()
+            raw_sel = (m.group(1) or "").strip(" \t.,;:!?\"'")
+            sel_low = raw_sel.lower()
             if sel_low in ("that", "this"):
                 return "__last__"
             sel_words = [w for w in re.findall(r"[a-z0-9']+", sel_low) if w]
             if not sel_words:
                 continue
+            if all(w in _full_only_words for w in sel_words):
+                return "__last__"
             if all(w in _EMAIL_FOLLOWUP_GENERIC_ADJS for w in sel_words):
                 continue
-            return selector
+            selector = _clean_followup_selector(raw_sel)
+            return selector or "__last__"
         elif idx == 2:
-            left = (m.group(1) or "").strip(" \t.,;:!?\"'")
-            right = (m.group(2) or "").strip(" \t.,;:!?\"'")
+            left = _clean_followup_selector(m.group(1) or "")
+            right = _clean_followup_selector(m.group(2) or "")
             combined = f"{left} {right}".strip()
             return combined or "__last__"
+        elif idx == 3:
+            selector = _clean_followup_selector(m.group(1) or "")
+            if selector:
+                return selector
+            continue
         else:
             return "__last__"
     return None
@@ -4462,7 +4600,7 @@ def detect_email_briefing_intent(question: str) -> int | None:
 
 
 def _parse_recent_emails_output(raw_stdout: str) -> list[dict[str, Any]]:
-    """Parse <<<JARVIS_MSG>>> / <<<JARVIS_FLD>>> delimited AppleScript output into sorted email dicts."""
+    """Parse <<<JARVIS_MSG>>> / <<<JARVIS_FLD>>> (and optional <<<JARVIS_MID>>>) delimited AppleScript output into sorted email dicts."""
     text = str(raw_stdout or "").strip()
     if not text or text == MAIL_EMPTY_SENTINEL:
         return []
@@ -4470,6 +4608,10 @@ def _parse_recent_emails_output(raw_stdout: str) -> list[dict[str, Any]]:
     for chunk in text.split(MAIL_MSG_DELIM):
         if not chunk.strip():
             continue
+        mail_id = ""
+        if MAIL_ID_DELIM in chunk:
+            chunk, id_tail = chunk.rsplit(MAIL_ID_DELIM, 1)
+            mail_id = id_tail.strip()
         fields = chunk.split(MAIL_FLD_DELIM)
         if len(fields) < 4:
             continue
@@ -4481,18 +4623,55 @@ def _parse_recent_emails_output(raw_stdout: str) -> list[dict[str, Any]]:
         content_clean = re.sub(r"\r\n?", "\n", content)
         content_clean = re.sub(r"[ \t]+", " ", content_clean)
         content_clean = re.sub(r"\n{3,}", "\n\n", content_clean).strip()[:1000]
-        emails.append(
-            {
-                "subject": subject,
-                "sender": sender,
-                "date_received": date_received,
-                "is_read": is_read,
-                "content": content_clean,
-            }
-        )
+        rec: dict[str, Any] = {
+            "subject": subject,
+            "sender": sender,
+            "date_received": date_received,
+            "is_read": is_read,
+            "content": content_clean,
+        }
+        if mail_id:
+            rec["mail_id"] = mail_id
+        emails.append(rec)
     # Sort newest first across multi-account unified inboxes
     emails.sort(key=lambda e: str(e.get("date_received") or ""), reverse=True)
     return emails
+
+
+def fetch_single_email_body_applescript(
+    mail_id: str = "",
+    subject: str = "",
+    sender: str = "",
+    max_chars: int = 6000,
+) -> str:
+    """Fetch the complete plain-text body of one specific Apple Mail message on demand (by id, subject, or sender)."""
+    clean_id = str(mail_id or "").strip()
+    clean_subj = str(subject or "").strip()
+    if clean_subj == "(No Subject)":
+        clean_subj = ""
+    clean_sndr = _display_sender_name(str(sender or "")).strip()
+    if not (clean_id or clean_subj or clean_sndr):
+        return ""
+    safe_max = max(500, min(12000, int(max_chars or 6000)))
+    try:
+        proc = subprocess.run(
+            ["osascript", "-e", MAIL_BODY_APPLESCRIPT, clean_id, clean_subj, clean_sndr, str(safe_max)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except Exception:
+        return ""
+    if proc.returncode != 0:
+        return ""
+    raw = str(proc.stdout or "")
+    # Strip invisible zero-width spacers often inserted by HTML newsletters
+    raw = re.sub(r"[\u200b\u200c\u200d\ufeff\u00ad]+", "", raw)
+    raw = re.sub(r"\r\n?", "\n", raw)
+    raw = re.sub(r"[ \t]+", " ", raw)
+    raw = re.sub(r"\n{3,}", "\n\n", raw).strip()
+    return raw[:safe_max]
 
 
 def fetch_recent_emails_applescript(hours: int = 24, max_scan: int = 50) -> dict[str, Any]:
@@ -5362,16 +5541,43 @@ def read_cached_email_response(
     subject = str(matched.get("subject") or "(No Subject)")
     recv = str(matched.get("date_received") or matched.get("date") or "")
     body = str(matched.get("content") or matched.get("body") or "").strip()
-    if (not body or len(body) < 120) and matched.get("rowid"):
+    wants_full = bool(
+        re.search(r"\b(?:complete|full|fully|entire|whole|in\s+full|everything|all\s+of)\b", question or "", re.IGNORECASE)
+    )
+    needs_emlx = (not body or len(body) < 120 or (wants_full and len(body) >= 950 and not matched.get("_full_body_loaded"))) and bool(matched.get("rowid"))
+    needs_applescript = (
+        platform_bridge.is_macos()
+        and matched.get("source") != "imap"
+        and not matched.get("_full_body_loaded")
+        and (
+            not body
+            or (wants_full and len(body) >= 950)
+            or (len(body) < 120 and bool(matched.get("mail_id")))
+        )
+    )
+    if needs_emlx:
         emlx_body = mail_store.read_emlx_body(
             matched["rowid"],
             mail_root=matched.get("mail_root") or None,
-            max_chars=2500,
+            max_chars=5000,
         )
-        if emlx_body:
+        if emlx_body and (not body or len(emlx_body) > len(body)):
             body = emlx_body
             matched["content"] = emlx_body
             matched["body"] = emlx_body
+            matched["_full_body_loaded"] = True
+    if needs_applescript and not matched.get("_full_body_loaded"):
+        ap_body = fetch_single_email_body_applescript(
+            mail_id=str(matched.get("mail_id") or ""),
+            subject=subject,
+            sender=str(matched.get("sender") or ""),
+            max_chars=5000,
+        )
+        if ap_body and (not body or len(ap_body) > len(body)):
+            body = ap_body
+            matched["content"] = ap_body
+            matched["body"] = ap_body
+            matched["_full_body_loaded"] = True
     body = body or "(This email has no text body.)"
 
     system_prompt = (
@@ -12688,10 +12894,11 @@ class JarvisHandler(BaseHTTPRequestHandler):
                 with STATE.lock:
                     cached_emails = list(STATE["recent_emails"])
 
-                # 1. Cached follow-up read ONLY when STATE["recent_emails"] is non-empty
-                if cached_emails:
-                    email_read_selector = detect_email_read_followup_intent(question)
-                    if email_read_selector is not None:
+                # 1. Cached follow-up read when STATE["recent_emails"] is non-empty,
+                #    OR live-search fallback when user explicitly asks to read a named email/mail after a restart.
+                email_read_selector = detect_email_read_followup_intent(question)
+                if email_read_selector is not None:
+                    if cached_emails:
                         POLICY.mark_session_tainted("apple_mail_body", f"read cached email ({email_read_selector})")
                         reply_text = read_cached_email_response(
                             email_read_selector,
@@ -12701,6 +12908,26 @@ class JarvisHandler(BaseHTTPRequestHandler):
                         )
                         _record_and_reply(reply_text, {"mode": "mail · briefing", "sources": []})
                         return
+                    # Empty-cache fallback ONLY for an explicit named email/mail (never bare "read it" or non-email "message")
+                    if (
+                        email_read_selector != "__last__"
+                        and email_read_selector.lower() not in _ORDINAL_SELECTORS
+                        and re.search(r"\b(?:e-?mails?|mails?)\b", question, re.IGNORECASE)
+                    ):
+                        live_sr = search_emails(email_read_selector, max_scan=250, max_matches=5)
+                        if live_sr.get("ok") and live_sr.get("emails"):
+                            live_hits = list(live_sr["emails"])
+                            with STATE.lock:
+                                STATE["recent_emails"] = live_hits
+                            POLICY.mark_session_tainted("apple_mail_body", f"read live email ({email_read_selector})")
+                            reply_text = read_cached_email_response(
+                                email_read_selector,
+                                live_hits,
+                                brain_entry,
+                                question,
+                            )
+                            _record_and_reply(reply_text, {"mode": "mail · briefing", "sources": []})
+                            return
 
                 # 2. Targeted Apple Mail sender/topic search ("check my email if I received any email from Code Astra")
                 email_search_term = detect_email_search_intent(question)
@@ -12724,6 +12951,8 @@ class JarvisHandler(BaseHTTPRequestHandler):
                             },
                         )
                         return
+                    with STATE.lock:
+                        STATE["recent_emails"] = list(found_emails)
                     POLICY.mark_session_tainted("apple_mail_search", f'search "{email_search_term}" ({len(found_emails)} email(s))')
                     search_answer = synthesize_email_search(
                         found_emails,
