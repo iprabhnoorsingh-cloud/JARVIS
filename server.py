@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -56,6 +57,7 @@ import platform_bridge
 import policy as policy_mod
 import study_rag as study_mod
 import style_profile
+import updater as updater_mod
 
 LOCAL_MAC_AUTH_INSTRUCTION = (
     "LOCAL AUTHORIZATION: You are running 100% locally on the user's own computer (Mac or Windows PC) with the user's "
@@ -11282,6 +11284,13 @@ class JarvisHandler(BaseHTTPRequestHandler):
         if req_path == "/health/doctor":
             self.send_json(HTTPStatus.OK, run_permission_doctor())
             return
+        if req_path == "/update/status":
+            self.send_json(HTTPStatus.OK, updater_mod.DEFAULT_UPDATER.get_status())
+            return
+        if req_path == "/update/check":
+            force_chk = str((qs.get("force") or ["0"])[0]).lower() in ("1", "true", "yes")
+            self.send_json(HTTPStatus.OK, updater_mod.DEFAULT_UPDATER.check_for_updates(force=force_chk))
+            return
         if req_path == "/colab/status":
             check_live = str((qs.get("live") or ["1"])[0]).lower() not in ("0", "false", "no")
             self.send_json(HTTPStatus.OK, get_colab_gpu_status(check_live=check_live))
@@ -11495,6 +11504,7 @@ class JarvisHandler(BaseHTTPRequestHandler):
             "/creator/characters",
             "/creator/youtube/auth",
             "/creator/youtube/stage-upload",
+            "/update/apply",
         )
         if parsed.path not in allowed_post and supersede_match is None and creator_del_match is None:
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown endpoint."})
@@ -11512,6 +11522,21 @@ class JarvisHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/colab/disconnect":
             self.send_json(HTTPStatus.OK, disconnect_colab_gpu())
+            return
+
+        if parsed.path == "/update/apply":
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+                ubody = json.loads(self.rfile.read(clen).decode("utf-8")) if clen > 0 else {}
+                if not isinstance(ubody, dict):
+                    ubody = {}
+            except Exception:
+                ubody = {}
+            allow_restart = bool(ubody.get("restart", True)) and (_ACTIVE_HTTP_SERVER is not None)
+            upd_res = updater_mod.DEFAULT_UPDATER.apply_update(
+                restart_callback=trigger_in_place_server_restart if allow_restart else None,
+            )
+            self.send_json(HTTPStatus.OK if upd_res.get("ok") else HTTPStatus.CONFLICT, upd_res)
             return
 
         if parsed.path == "/memory/chat-history/clear":
@@ -12280,6 +12305,30 @@ class JarvisHandler(BaseHTTPRequestHandler):
                 _record_and_reply(
                     str(doctor_report.get("summary") or "Diagnostics complete, sir."),
                     {"mode": "system · doctor", "doctor": doctor_report, "sources": []},
+                )
+                return
+
+            if updater_mod.detect_update_voice_intent(question):
+                chk = updater_mod.DEFAULT_UPDATER.check_for_updates(force=True)
+                if chk.get("available"):
+                    notes_preview = "; ".join((chk.get("changelog") or [])[:3])
+                    whats_new = f" What's new: {notes_preview}." if notes_preview else ""
+                    upd_reply = (
+                        f"{chk.get('message', 'An update is available.')}{whats_new} "
+                        "Click Update Now in the update pop-up whenever you are ready, sir."
+                    )
+                elif chk.get("offline"):
+                    upd_reply = (
+                        f"You are currently running JARVIS version {chk.get('current_version', '1.1.0')}, sir, "
+                        "though I couldn't reach GitHub right now to check for newer releases."
+                    )
+                else:
+                    upd_reply = (
+                        f"You are already on the latest version of JARVIS (v{chk.get('current_version', '1.1.0')}), sir."
+                    )
+                _record_and_reply(
+                    upd_reply,
+                    {"mode": "system · update", "update_info": chk, "sources": []},
                 )
                 return
 
@@ -13949,7 +13998,32 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
+_ACTIVE_HTTP_SERVER: ReusableThreadingHTTPServer | None = None
+
+
+def trigger_in_place_server_restart() -> None:
+    """
+    Close the active listening socket on 127.0.0.1:4700 and replace the running Python
+    process in-place via os.execv() so the updated server.py boots under the same PID
+    (preserving JARVIS.app lifecycle tracking and macOS Accessibility trust).
+    """
+    global _ACTIVE_HTTP_SERVER
+    srv = _ACTIVE_HTTP_SERVER
+    if srv is not None:
+        try:
+            srv.shutdown()
+        except Exception:
+            pass
+        try:
+            srv.server_close()
+        except Exception:
+            pass
+    print("[jarvis] Restarting server in-place after update…", flush=True)
+    os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
+
+
 def main() -> None:
+    global _ACTIVE_HTTP_SERVER
     platform_bridge.configure_utf8_console()
     if not VIEWER_DIR.exists():
         raise SystemExit(f"Viewer directory missing: {VIEWER_DIR}")
@@ -13957,13 +14031,16 @@ def main() -> None:
         threading.Thread(target=ensure_macos_whatsapp_send_helper, daemon=True).start()
     brain_name, brain_entry = STATE.get_active_brain()
     server = ReusableThreadingHTTPServer((HOST, PORT), JarvisHandler)
-    print(f"[jarvis] Serving ONLY {VIEWER_DIR} on http://{HOST}:{PORT}", flush=True)
+    _ACTIVE_HTTP_SERVER = server
+    cur_ver = updater_mod.read_local_version()
+    print(f"[jarvis] Serving ONLY {VIEWER_DIR} on http://{HOST}:{PORT} (v{cur_ver})", flush=True)
     print(f"[jarvis] Loaded {len(STATE.notes)} notes | boot_brain='{brain_name}' ({brain_entry.get('model')})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n[jarvis] Shutting down.", flush=True)
     finally:
+        _ACTIVE_HTTP_SERVER = None
         server.server_close()
 
 

@@ -1199,6 +1199,190 @@
       pointer-events: none;
     }
 
+    /* Click-to-Update Pop-Up Modal Card */
+    .hud-btn.has-update {
+      position: relative;
+      border-color: rgba(56, 189, 248, 0.72);
+    }
+    .hud-btn.has-update::after {
+      content: '';
+      position: absolute;
+      top: -3px;
+      right: -3px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #38bdf8;
+      box-shadow: 0 0 10px #38bdf8;
+      animation: pulse-dot 1.4s ease-in-out infinite;
+    }
+
+    .update-popup {
+      position: fixed;
+      top: 72px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-12px);
+      width: min(470px, calc(100vw - 32px));
+      z-index: 65;
+      background: rgba(9, 15, 28, 0.95);
+      border: 1px solid rgba(56, 189, 248, 0.5);
+      border-radius: 16px;
+      padding: 16px 18px;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.7), 0 0 28px rgba(56, 189, 248, 0.16);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .update-popup.visible {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .update-popup-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .update-popup-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .update-popup-title {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      color: #e0f2fe;
+    }
+
+    .update-badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.42);
+    }
+
+    .update-summary {
+      font-size: 13px;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+
+    .update-changelog {
+      margin: 0;
+      padding: 8px 12px 8px 26px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      max-height: 128px;
+      overflow-y: auto;
+      font-size: 12px;
+      color: #e2e8f0;
+      line-height: 1.5;
+    }
+
+    .update-changelog li {
+      margin-bottom: 3px;
+    }
+
+    .update-progress {
+      display: none;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.34);
+      color: #bae6fd;
+    }
+
+    .update-progress.visible {
+      display: block;
+    }
+
+    .update-progress.is-error {
+      background: rgba(239, 68, 68, 0.12);
+      border-color: rgba(248, 113, 113, 0.45);
+      color: #fecaca;
+    }
+
+    .update-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 2px;
+    }
+
+    .update-btn-primary {
+      padding: 8px 16px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.65);
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.48), rgba(56, 189, 248, 0.24));
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+
+    .update-btn-primary:hover:not(:disabled) {
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.72), rgba(56, 189, 248, 0.42));
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.35);
+    }
+
+    .update-btn-primary:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+
+    .update-btn-ghost {
+      padding: 7px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: transparent;
+      color: #cbd5e1;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .update-btn-ghost:hover:not(:disabled) {
+      border-color: rgba(148, 163, 184, 0.55);
+      color: #ffffff;
+    }
+
+    .update-btn-skip {
+      margin-left: auto;
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      font-size: 11px;
+      cursor: pointer;
+      padding: 4px 6px;
+    }
+
+    .update-btn-skip:hover:not(:disabled) {
+      color: #e2e8f0;
+      text-decoration: underline;
+    }
+
     @media (max-width: 959px) {
       .side-panel {
         bottom: 132px;
@@ -1373,6 +1557,18 @@
         3. Click <strong>Run all</strong>, copy the <code>jarvis-gpu://...</code> line from Cell 3, and paste it above. Auto-shuts down after 20 min idle to protect your monthly units.<br><br>
         If you close Colab later, JARVIS automatically falls back to your local Mac model with zero errors.
       </div>
+
+      <div style="display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.16);">
+        <div class="mem-section-head">
+          <span>Software Updates</span>
+          <span id="update-drawer-version">JARVIS</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="mem-btn" id="btn-check-updates" type="button" style="flex:1;">Check for Updates</button>
+          <button class="mem-btn" id="btn-open-update-popup" type="button" style="display:none;">View Update</button>
+        </div>
+        <div class="mem-status-note" id="update-drawer-status"></div>
+      </div>
     </div>
   </aside>
 
@@ -1449,6 +1645,24 @@
   </aside>
 
   <div class="hover-hint" id="hover-hint">Click any star to inspect · Drag to orbit · Scroll to zoom</div>
+
+  <div class="update-popup" id="update-popup" role="dialog" aria-hidden="true" aria-label="JARVIS Update Available">
+    <div class="update-popup-head">
+      <div class="update-popup-title-wrap">
+        <span class="update-popup-title">UPDATE AVAILABLE</span>
+        <span class="update-badge" id="update-popup-badge">v1.1.0</span>
+      </div>
+      <button class="icon-close" id="btn-update-close" type="button" aria-label="Dismiss update popup">&times;</button>
+    </div>
+    <div class="update-summary" id="update-popup-summary">A newer version of JARVIS is ready on GitHub.</div>
+    <ul class="update-changelog" id="update-popup-changelog" style="display:none;"></ul>
+    <div class="update-progress" id="update-popup-progress"></div>
+    <div class="update-actions">
+      <button class="update-btn-primary" id="btn-update-now" type="button">Update Now</button>
+      <button class="update-btn-ghost" id="btn-update-later" type="button">Later</button>
+      <button class="update-btn-skip" id="btn-update-skip" type="button">Skip This Version</button>
+    </div>
+  </div>
 
   <section class="chat-dock" aria-label="Ask JARVIS">
     <div class="answer-card" id="answer-card" role="status" aria-live="polite">
@@ -3719,6 +3933,9 @@
               const selM = document.getElementById('music-app-select');
               if (selM) selM.value = data.default_music_app;
             }
+            if (data.update_info && data.update_info.available && typeof showUpdatePopup === 'function') {
+              showUpdatePopup(data.update_info);
+            }
             if (!didSpeak) {
               if (handsFree) {
                 openFollowUpWindow(FOLLOWUP_WINDOW_MS);
@@ -4523,6 +4740,234 @@
           }
         });
       }
+
+      // Click-to-Update Pop-Up & GitHub Auto-Check
+      const SKIPPED_UPDATE_KEY = 'jarvis_skipped_update_sha';
+      const updatePopup = document.getElementById('update-popup');
+      const updatePopupBadge = document.getElementById('update-popup-badge');
+      const updatePopupSummary = document.getElementById('update-popup-summary');
+      const updatePopupChangelog = document.getElementById('update-popup-changelog');
+      const updatePopupProgress = document.getElementById('update-popup-progress');
+      const btnUpdateNow = document.getElementById('btn-update-now');
+      const btnUpdateLater = document.getElementById('btn-update-later');
+      const btnUpdateSkip = document.getElementById('btn-update-skip');
+      const btnUpdateClose = document.getElementById('btn-update-close');
+      const btnCheckUpdates = document.getElementById('btn-check-updates');
+      const btnOpenUpdatePopup = document.getElementById('btn-open-update-popup');
+      const updateDrawerVersion = document.getElementById('update-drawer-version');
+      const updateDrawerStatus = document.getElementById('update-drawer-status');
+      let latestUpdateInfo = null;
+      let isApplyingUpdate = false;
+
+      function setUpdateProgress(text, isError = false) {
+        if (!updatePopupProgress) return;
+        if (!text) {
+          updatePopupProgress.textContent = '';
+          updatePopupProgress.classList.remove('visible', 'is-error');
+          return;
+        }
+        updatePopupProgress.textContent = text;
+        updatePopupProgress.classList.add('visible');
+        updatePopupProgress.classList.toggle('is-error', Boolean(isError));
+      }
+
+      function hideUpdatePopup() {
+        if (!updatePopup) return;
+        updatePopup.classList.remove('visible');
+        updatePopup.setAttribute('aria-hidden', 'true');
+      }
+
+      function showUpdatePopup(info) {
+        if (!updatePopup || !info) return;
+        latestUpdateInfo = info;
+        const curV = info.current_version || '1.1.0';
+        const latV = info.latest_version || curV;
+        if (updatePopupBadge) {
+          updatePopupBadge.textContent = info.version_bumped
+            ? `v${curV} → v${latV}`
+            : `${info.behind_count || 1} new update${(info.behind_count || 1) === 1 ? '' : 's'} · v${latV}`;
+        }
+        if (updatePopupSummary) {
+          updatePopupSummary.textContent = info.message || `A newer version of JARVIS (v${latV}) is available on GitHub.`;
+        }
+        if (updatePopupChangelog) {
+          const items = Array.isArray(info.changelog) ? info.changelog : [];
+          updatePopupChangelog.innerHTML = '';
+          if (items.length) {
+            items.slice(0, 6).forEach((line) => {
+              const li = document.createElement('li');
+              li.textContent = line;
+              updatePopupChangelog.appendChild(li);
+            });
+            updatePopupChangelog.style.display = 'block';
+          } else {
+            updatePopupChangelog.style.display = 'none';
+          }
+        }
+        setUpdateProgress('');
+        if (btnUpdateNow) {
+          btnUpdateNow.disabled = false;
+          btnUpdateNow.textContent = 'Update Now';
+        }
+        if (btnUpdateLater) btnUpdateLater.disabled = false;
+        if (btnUpdateSkip) btnUpdateSkip.disabled = false;
+        updatePopup.classList.add('visible');
+        updatePopup.setAttribute('aria-hidden', 'false');
+      }
+
+      async function checkForUpdates({ force = false, openIfAvailable = true, silent = true } = {}) {
+        if (btnCheckUpdates && !silent) {
+          btnCheckUpdates.disabled = true;
+          btnCheckUpdates.textContent = 'Checking…';
+        }
+        if (updateDrawerStatus && !silent) {
+          updateDrawerStatus.textContent = 'Checking GitHub for updates…';
+        }
+        try {
+          const res = await fetch(`/update/check?force=${force ? '1' : '0'}`);
+          const data = await res.json().catch(() => ({}));
+          const verTag = data.current_version ? `v${data.current_version}` : 'JARVIS';
+          const shaTag = data.current_short_sha ? ` (${data.current_short_sha})` : '';
+          if (updateDrawerVersion) {
+            updateDrawerVersion.textContent = `${verTag}${shaTag}`;
+          }
+          if (data.available) {
+            latestUpdateInfo = data;
+            if (btnGpu) btnGpu.classList.add('has-update');
+            if (btnOpenUpdatePopup) btnOpenUpdatePopup.style.display = 'inline-block';
+            if (updateDrawerStatus) updateDrawerStatus.textContent = data.message || 'Update available!';
+            let skipped = '';
+            try { skipped = localStorage.getItem(SKIPPED_UPDATE_KEY) || ''; } catch (_) {}
+            const updateToken = String(data.latest_sha || data.latest_version || '');
+            if (openIfAvailable && (force || !updateToken || skipped !== updateToken)) {
+              showUpdatePopup(data);
+            }
+          } else {
+            if (btnGpu) btnGpu.classList.remove('has-update');
+            if (btnOpenUpdatePopup) btnOpenUpdatePopup.style.display = 'none';
+            if (updateDrawerStatus && (!silent || !data.offline)) {
+              updateDrawerStatus.textContent = data.message || 'JARVIS is up to date.';
+            }
+          }
+          return data;
+        } catch (err) {
+          if (updateDrawerStatus && !silent) {
+            updateDrawerStatus.textContent = `Could not check updates: ${err.message}`;
+          }
+          return null;
+        } finally {
+          if (btnCheckUpdates) {
+            btnCheckUpdates.disabled = false;
+            btnCheckUpdates.textContent = 'Check for Updates';
+          }
+        }
+      }
+
+      async function pollServerRestartAndReload(targetSha, targetVer) {
+        let sawRestartOrNewSha = false;
+        for (let i = 0; i < 40; i++) {
+          await new Promise((r) => setTimeout(r, 600));
+          try {
+            const res = await fetch('/update/status', { cache: 'no-store' });
+            if (!res.ok) continue;
+            const st = await res.json().catch(() => ({}));
+            if (st && st.ok && st.state !== 'restarting' && st.state !== 'updating') {
+              if (!targetSha || st.current_sha === targetSha || sawRestartOrNewSha) {
+                setUpdateProgress(`JARVIS v${targetVer || st.current_version || ''} is ready — reloading…`, false);
+                setTimeout(() => { window.location.reload(); }, 450);
+                return;
+              }
+            }
+          } catch (_) {
+            sawRestartOrNewSha = true;
+          }
+        }
+        setUpdateProgress('Update installed! Press Cmd+R if the window does not reload automatically.', false);
+      }
+
+      async function applyJarvisUpdate() {
+        if (isApplyingUpdate) return;
+        isApplyingUpdate = true;
+        if (btnUpdateNow) {
+          btnUpdateNow.disabled = true;
+          btnUpdateNow.textContent = 'Updating…';
+        }
+        if (btnUpdateLater) btnUpdateLater.disabled = true;
+        if (btnUpdateSkip) btnUpdateSkip.disabled = true;
+        setUpdateProgress('Pulling latest version from GitHub & syncing dependencies…');
+
+        try {
+          const res = await fetch('/update/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ restart: true }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) {
+            setUpdateProgress(data.error || `Update failed (HTTP ${res.status}).`, true);
+            if (btnUpdateNow) {
+              btnUpdateNow.disabled = false;
+              btnUpdateNow.textContent = 'Retry Update';
+            }
+            if (btnUpdateLater) btnUpdateLater.disabled = false;
+            if (btnUpdateSkip) btnUpdateSkip.disabled = false;
+            isApplyingUpdate = false;
+            return;
+          }
+
+          try { localStorage.removeItem(SKIPPED_UPDATE_KEY); } catch (_) {}
+          if (btnGpu) btnGpu.classList.remove('has-update');
+
+          if (data.restarting) {
+            setUpdateProgress(`Updated to v${data.to_version || ''} — restarting JARVIS…`, false);
+            pollServerRestartAndReload(data.to_sha || '', data.to_version || '');
+          } else {
+            setUpdateProgress(data.message || 'JARVIS is already up to date.', false);
+            isApplyingUpdate = false;
+            setTimeout(() => {
+              hideUpdatePopup();
+              if (data.updated) window.location.reload();
+            }, 1200);
+          }
+        } catch (err) {
+          setUpdateProgress(`Update request failed: ${err.message}`, true);
+          if (btnUpdateNow) {
+            btnUpdateNow.disabled = false;
+            btnUpdateNow.textContent = 'Retry Update';
+          }
+          if (btnUpdateLater) btnUpdateLater.disabled = false;
+          if (btnUpdateSkip) btnUpdateSkip.disabled = false;
+          isApplyingUpdate = false;
+        }
+      }
+
+      if (btnUpdateNow) btnUpdateNow.addEventListener('click', applyJarvisUpdate);
+      if (btnUpdateLater) btnUpdateLater.addEventListener('click', hideUpdatePopup);
+      if (btnUpdateClose) btnUpdateClose.addEventListener('click', hideUpdatePopup);
+      if (btnUpdateSkip) {
+        btnUpdateSkip.addEventListener('click', () => {
+          const tok = latestUpdateInfo && (latestUpdateInfo.latest_sha || latestUpdateInfo.latest_version);
+          if (tok) {
+            try { localStorage.setItem(SKIPPED_UPDATE_KEY, String(tok)); } catch (_) {}
+          }
+          hideUpdatePopup();
+        });
+      }
+      if (btnCheckUpdates) {
+        btnCheckUpdates.addEventListener('click', () => {
+          checkForUpdates({ force: true, openIfAvailable: true, silent: false });
+        });
+      }
+      if (btnOpenUpdatePopup) {
+        btnOpenUpdatePopup.addEventListener('click', () => {
+          if (latestUpdateInfo) showUpdatePopup(latestUpdateInfo);
+        });
+      }
+
+      // Non-blocking background update check 3 seconds after JARVIS loads
+      setTimeout(() => {
+        checkForUpdates({ force: false, openIfAvailable: true, silent: true });
+      }, 3000);
 
       function hexToRgba(hex, alpha) {
         const c = new THREE.Color(hex);

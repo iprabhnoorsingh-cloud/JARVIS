@@ -7864,6 +7864,160 @@ class TestDesktopPilotAndUniversalTools(unittest.TestCase):
         with server.STATE.lock:
             self.assertEqual(len(server.STATE["recent_emails"]), 1)
 
+    def test_click_to_update_checker_apply_safety_voice_and_hud(self) -> None:
+        import updater as updater_mod
+
+        root = Path(__file__).resolve().parent
+        # 1. VERSION file + semver parsing + voice intent detection & non-hijack
+        self.assertTrue((root / "VERSION").is_file())
+        self.assertGreaterEqual(updater_mod.parse_semver(updater_mod.read_local_version(root)), (1, 1, 0))
+        self.assertGreater(updater_mod.parse_semver("1.2.0"), updater_mod.parse_semver("1.1.0"))
+
+        for q in (
+            "check for updates",
+            "is there a new version of JARVIS?",
+            "check for jarvis updates",
+            "what version of jarvis am I running",
+        ):
+            self.assertTrue(updater_mod.detect_update_voice_intent(q), f"Expected match: {q}")
+        for non_q in (
+            "update my profile with my new email",
+            "update my contact for Alex",
+            "any status update from Alex",
+        ):
+            self.assertFalse(updater_mod.detect_update_voice_intent(non_q), f"Must not hijack: {non_q}")
+
+        # 2. check_for_updates(): update available vs developer ahead of origin vs offline
+        upd = updater_mod.JarvisUpdater(root=root, branch="main")
+        local_git = {
+            "is_git_repo": True,
+            "sha": "aaaaaaa111111111111111111111111111111111",
+            "short_sha": "aaaaaaa",
+            "branch": "main",
+            "dirty_tracked": [],
+        }
+        fake_meta = {
+            "latest_version": "1.2.0",
+            "behind_count": 2,
+            "compare_status": "ahead",
+            "changelog": ["Add 1-click updater", "Improve voice follow-ups"],
+            "release_url": "https://github.com/iprabhnoorsingh-cloud/JARVIS",
+            "release_notes": "",
+        }
+        with mock.patch.object(updater_mod, "read_local_version", return_value="1.1.0"), \
+             mock.patch.object(updater_mod, "get_local_git_info", return_value=local_git), \
+             mock.patch.object(updater_mod, "detect_github_repo", return_value="iprabhnoorsingh-cloud/JARVIS"), \
+             mock.patch.object(updater_mod, "fetch_remote_head_sha", return_value=(True, "bbbbbbb222222222222222222222222222222222", "")), \
+             mock.patch.object(updater_mod, "fetch_github_metadata", return_value=fake_meta), \
+             mock.patch.object(updater_mod, "_is_ancestor", return_value=False):
+            res_avail = upd.check_for_updates(force=True)
+        self.assertTrue(res_avail["ok"])
+        self.assertTrue(res_avail["available"])
+        self.assertTrue(res_avail["version_bumped"])
+        self.assertEqual(res_avail["latest_version"], "1.2.0")
+        self.assertEqual(res_avail["behind_count"], 2)
+        self.assertEqual(len(res_avail["changelog"]), 2)
+
+        # Developer ahead of origin/main locally -> MUST NOT trigger false-positive update popup!
+        ahead_meta = dict(fake_meta, latest_version="1.1.0", behind_count=0, compare_status="behind", changelog=[])
+        with mock.patch.object(updater_mod, "read_local_version", return_value="1.1.0"), \
+             mock.patch.object(updater_mod, "get_local_git_info", return_value=local_git), \
+             mock.patch.object(updater_mod, "fetch_remote_head_sha", return_value=(True, "0000000111111111111111111111111111111111", "")), \
+             mock.patch.object(updater_mod, "fetch_github_metadata", return_value=ahead_meta), \
+             mock.patch.object(updater_mod, "_is_ancestor", return_value=True):
+            res_ahead = upd.check_for_updates(force=True)
+        self.assertTrue(res_ahead["ok"])
+        self.assertFalse(res_ahead["available"])
+
+        # Offline resilience -> degrades cleanly with offline=True, available=False
+        with mock.patch.object(updater_mod, "get_local_git_info", return_value=local_git), \
+             mock.patch.object(updater_mod, "fetch_remote_head_sha", return_value=(False, "", "Could not resolve host")):
+            res_off = upd.check_for_updates(force=True)
+        self.assertFalse(res_off["available"])
+        self.assertTrue(res_off["offline"])
+
+        # 3. apply_update(): blocks dirty tracked files safely; syncs requirements/notes only when changed
+        dirty_git = dict(local_git, dirty_tracked=["server.py"])
+        with mock.patch.object(updater_mod, "get_local_git_info", return_value=dirty_git):
+            res_dirty = upd.apply_update()
+        self.assertFalse(res_dirty["ok"])
+        self.assertIn("uncommitted local edits", res_dirty["error"].lower())
+
+        # Reset updater state after error and test clean ff-only pull + conditional pip/build sync
+        upd2 = updater_mod.JarvisUpdater(root=root, branch="main")
+        git_seq = [
+            local_git,
+            dict(local_git, sha="bbbbbbb222222222222222222222222222222222", short_sha="bbbbbbb"),
+        ]
+        ver_seq = ["1.1.0", "1.2.0"]
+
+        def fake_run_git(args, **kwargs):
+            if args[:2] == ["fetch", "origin"]:
+                return True, "", ""
+            if args[:2] == ["pull", "--ff-only"]:
+                return True, "Fast-forward", ""
+            if args[:2] == ["diff", "--name-only"]:
+                return True, "server.py\nrequirements.txt\nnotes/sample.md\n", ""
+            return True, "", ""
+
+        ran_cmds: list[list[str]] = []
+
+        def fake_subproc(cmd, *args, **kwargs):
+            ran_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+        with mock.patch.object(updater_mod, "get_local_git_info", side_effect=git_seq), \
+             mock.patch.object(updater_mod, "read_local_version", side_effect=ver_seq), \
+             mock.patch.object(updater_mod, "_run_git", side_effect=fake_run_git), \
+             mock.patch.object(updater_mod.subprocess, "run", side_effect=fake_subproc):
+            res_apply = upd2.apply_update(restart_callback=None)
+        self.assertTrue(res_apply["ok"])
+        self.assertTrue(res_apply["updated"])
+        self.assertEqual(res_apply["from_version"], "1.1.0")
+        self.assertEqual(res_apply["to_version"], "1.2.0")
+        self.assertIn("pip_install", res_apply["synced_steps"])
+        self.assertIn("build_galaxy", res_apply["synced_steps"])
+        self.assertEqual(len(ran_cmds), 2)
+
+        # 4. HTTP endpoints (/update/status, /update/check, /update/apply) + voice /chat trigger
+        st_s, d_s = self._req("GET", "/update/status")
+        self.assertEqual(st_s, 200)
+        self.assertTrue(d_s["ok"])
+        self.assertTrue(d_s["current_version"])
+
+        with mock.patch.object(server.updater_mod.DEFAULT_UPDATER, "check_for_updates", return_value=res_avail):
+            st_c, d_c = self._req("GET", "/update/check?force=1")
+            self.assertEqual(st_c, 200)
+            self.assertTrue(d_c["available"])
+
+            st_v, d_v = self._req("POST", "/chat", {"question": "check for updates"})
+            self.assertEqual(st_v, 200)
+            self.assertEqual(d_v["mode"], "system · update")
+            self.assertTrue(d_v["update_info"]["available"])
+            self.assertIn("1.2.0", d_v["answer"])
+
+        with mock.patch.object(server.updater_mod.DEFAULT_UPDATER, "apply_update", return_value=res_apply):
+            st_a, d_a = self._req("POST", "/update/apply", {"restart": False})
+            self.assertEqual(st_a, 200)
+            self.assertTrue(d_a["ok"])
+            self.assertEqual(d_a["to_version"], "1.2.0")
+
+        # 5. Viewer HUD contains Update Pop-Up controls & strictly preserves single speechSynthesis.speak( gate
+        html = (root / "viewer" / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"speechSynthesis\.speak\s*\(", html)), 1)
+        for tok in (
+            "update-popup",
+            "btn-update-now",
+            "btn-update-later",
+            "btn-update-skip",
+            "btn-check-updates",
+            "/update/check",
+            "/update/apply",
+            "/update/status",
+            "SKIPPED_UPDATE_KEY",
+        ):
+            self.assertIn(tok, html, f"Missing updater HUD token: {tok}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

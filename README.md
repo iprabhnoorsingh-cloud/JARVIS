@@ -147,7 +147,15 @@ Open **`STUDIO`** in the top-right bar of JARVIS (requires `ffmpeg` and `cd remo
 | **Reminders, Calendar & Briefings** | *"Remind me at 6 AM to study"* · *"Schedule a meeting tomorrow at 3 PM"* · *"Give me my morning briefing"* · *"Prep me for my next meeting"* · *"What am I waiting on?"* · *"Undo that"* |
 | **Memory, Notes & Study PDFs** | *"Remember that my router resets every Sunday"* · *"Reindex my study docs"* · *"In my study docs, explain thrashing"* · *"Quiz me on virtual memory"* · *"Extract deadlines from syllabus.pdf"* |
 | **Creator Studio** | *"Brainstorm 5 YouTube Shorts ideas about Roblox"* · *"Write a reel script about..."* · *"Render reel 1"* · *"Show my characters"* · *"Upload reel 1 to YouTube as draft"* |
-| **System & Brains** | *"Run diagnostics"* · *"Cloud GPU status"* · *"Switch back to local model"* |
+| **System & Brains** | *"Run diagnostics"* · *"Check for updates"* · *"Cloud GPU status"* · *"Switch back to local model"* |
+
+---
+
+## Updating JARVIS (1-Click Auto-Update)
+
+- Whenever a new version is pushed to GitHub, JARVIS checks automatically in the background (~3 seconds after opening) and displays an **Update Available** pop-up with a **What's New** list.
+- Click **`Update Now`** to pull the latest code, sync any changed dependencies, restart the local server in-place (preserving your macOS Accessibility permissions and all private files like `config.json`, `contacts.json`, and `jarvis_state.db`), and reload the HUD automatically.
+- You can also trigger a manual check anytime by clicking **Check for Updates** inside the top-right drawer or saying **"Check for updates"**.
 
 ---
 
